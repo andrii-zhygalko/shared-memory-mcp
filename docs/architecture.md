@@ -76,6 +76,33 @@ provider failures give a degraded lexical fallback for hybrid and an explicit
 take precedence. Excluded collections never send queries or fact text to the
 model. Local search defaults and local index reporting are unchanged.
 
+Cloud `search_facts` reports `semantic_indexing` as `enabled`, `disabled`,
+`excluded` or `configuration_unavailable`. This describes configuration, not
+provider health. Consult `method`, `degraded` and `semantic_error` for the
+actual retrieval path. `pending_current_facts` counts current facts missing a
+matching version and fingerprint for the active index. It is zero when there
+is no active index for the collection, even if D1 retains jobs.
+
+Current cloud facts in get, list, put confirmations, search and single-fact
+resources include `semantic_index_status`. Disabled, excluded or unavailable
+configurations report the corresponding scope in both status fields. For an
+enabled collection the original `index_status` stays coarse (pending or indexed).
+
+| Semantic status | Evidence |
+|---|---|
+| `pending` | Queued, no attempt yet |
+| `in_progress` | Unexpired running lease |
+| `retry_pending` | Previously attempted and queued, or running lease expired |
+| `indexed` | D1 records this version and model fingerprint |
+| `reindex_required` | No active job and the durable marker is missing or incompatible |
+| `unknown` | Advisory status read failed or the head changed. The coarse field retains its original version check. |
+
+Status uses one bounded D1 read for the authorized result versions. It can
+change between retrieval and reporting. `vector_visibility_verified: false`
+means no visibility probe was performed. An accepted write can take time to
+appear in queries. A semantic candidate is evidence for that match alone.
+Historical and as-of views do not report current queue progress.
+
 ## Why start with lexical search
 
 For a collection capped at 200 non-deleted IDs, exact lookup and BM25 may be

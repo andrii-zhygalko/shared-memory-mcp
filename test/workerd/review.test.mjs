@@ -120,6 +120,9 @@ test('real workerd: writer proposes over MCP, owner approves the exact digest in
   assert.equal(found.candidates[0].id, 'preference');
   const defaults = await data(tool('search_facts', { collection: 'shared', query: 'Aurora mattino' }, 'synthetic-reader'));
   assert.equal(defaults.method, 'lexical');
+  assert.equal(defaults.semantic_indexing, 'disabled');
+  assert.equal(defaults.pending_current_facts, 0);
+  assert.equal(defaults.candidates[0].index_status, 'disabled');
   assert.equal((await tool('propose_fact', command('reader-try', t.stale, 1), 'synthetic-reader')).structuredContent.error, 'FORBIDDEN');
   const foreign = await send({ path: '/mcp', method: 'POST', headers: { authorization: 'Bearer synthetic-foreign', 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });
   assert.equal(foreign.status, 401);

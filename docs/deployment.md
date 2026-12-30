@@ -166,7 +166,8 @@ Lexical search needs no AI binding or cron. Semantic/hybrid search requires:
 
 With semantic indexing disabled, searches default to lexical and D1 keeps the
 jobs for later. Explicit semantic-only search fails when it needs embeddings,
-and explicit hybrid reports a lexical fallback.
+and explicit hybrid reports a lexical fallback. See [cloud search and index
+status](architecture.md#cloud-search-and-index-status) for response fields.
 Enabling AI/indexing is a separate account-cost and
 data-processing choice. Neither the template nor npm scripts enables it silently.
 

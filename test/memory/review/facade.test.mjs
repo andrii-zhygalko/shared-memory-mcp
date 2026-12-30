@@ -118,10 +118,12 @@ test('through the entry point: writer proposes, owner approves after GitHub logi
   const fact = await tool(READER, 'get_fact', { collection: 'synthetic', id: 'preference' });
   assert.equal(fact.content, t.preference); assert.equal(fact.actor, 'connection:writer');
   assert.equal((await tool(READER, 'search_facts', { collection: 'synthetic', query: 'Aurora mattino', mode: 'lexical' })).candidates[0].id, 'preference');
+  assert.equal(fact.index_status, 'disabled');
   const found = await tool(READER, 'search_facts', { collection: 'synthetic', query: 'Aurora mattino' });
   assert.equal(found.method, 'lexical');
   assert.equal(found.degraded, false);
   assert.equal(found.candidates[0].id, 'preference');
+  assert.equal(found.pending_current_facts, 0);
   assert.equal((await tool(READER, 'search_facts', { collection: 'synthetic', query: 'Aurora mattino', mode: 'semantic' })).error, 'SEMANTIC_UNAVAILABLE');
   assert.equal(github.calls, 2);
 });

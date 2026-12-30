@@ -42,7 +42,11 @@ export async function callMemoryTool(name,args,ctx) {
   // Local runtime: the owner approves in a terminal, so there is no URL to show.
   if(approvalHint&&p.status==='pending')return {...p,next_step:approvalHint};
   // A direct link for the owner: opening it shows this proposal; approving it saves it.
-  return reviewUrl&&p.status==='pending'?{...p,review_url:`${reviewUrl}?p=${p.proposal_id}`,next_step:'Show review_url to the owner. Approving saves the fact; then put_fact or get_fact confirms it.'}:p;}case 'put_fact':result=await commitWithOutcome(args,ctx,'put');break;case 'delete_fact':return commitWithOutcome(args,ctx,'delete');case 'get_fact':result=asOfArgs(args,true)?await getFactAsOf(db,principal,args):await getFact(db,principal,args);break;case 'list_facts':result=asOfArgs(args,false)?await listFactsAsOf(db,principal,args):await listFacts(db,principal,args);break;case 'get_memory_changes':result=await getMemoryChanges(db,principal,args);break;case 'search_facts':result=await searchFacts(db,principal,args,{embedding,vectors,minSimilarity,defaultSearchMode,semanticCollections,lexicalIndex,partialFallback:ctx.localSearch,localStore:ctx.localSearch});break;default:throw new MemoryError('UNKNOWN_TOOL');}
+  return reviewUrl&&p.status==='pending'?{...p,review_url:`${reviewUrl}?p=${p.proposal_id}`,next_step:'Show review_url to the owner. Approving saves the fact; then put_fact or get_fact confirms it.'}:p;}case 'put_fact':result=await commitWithOutcome(args,ctx,'put');break;case 'delete_fact':return commitWithOutcome(args,ctx,'delete');case 'get_fact':result=asOfArgs(args,true)?await getFactAsOf(db,principal,args):await getFact(db,principal,args);break;case 'list_facts':result=asOfArgs(args,false)?await listFactsAsOf(db,principal,args):await listFacts(db,principal,args);break;case 'get_memory_changes':result=await getMemoryChanges(db,principal,args);break;case 'search_facts':result=await searchFacts(db,principal,args,{embedding,vectors,minSimilarity,defaultSearchMode,semanticCollections,lexicalIndex,describeIndex:ctx.describeIndex,partialFallback:ctx.localSearch,localStore:ctx.localSearch});break;default:throw new MemoryError('UNKNOWN_TOOL');}
+ if(ctx.describeIndex&&['get_fact','list_facts','put_fact'].includes(name)){
+  const facts=name==='list_facts'?result.facts:[name==='put_fact'?result.fact:result];
+  await ctx.describeIndex(db,principal.owner_id,args.collection,facts);
+ }
  const projected=await attachToolTrust(name,args,result,ctx);
  return ctx.compactTrust?compactReadTrust(name,args,projected,ctx):projected;
 }
@@ -231,6 +235,7 @@ async function readResource(uri,ctx) {
  let col,factId;try{col=decodeURIComponent(m[1]);factId=m[2]===undefined?null:decodeURIComponent(m[2]);}catch{return {error:{code:-32602,message:'Invalid resource URI'}};}
  if(factId!==null){
   const fact=await getFact(ctx.db,ctx.principal,{collection:col,id:factId});
+  await ctx.describeIndex?.(ctx.db,ctx.principal.owner_id,col,[fact]);
   const [projected]=await projectReadFacts(ctx.db,ctx.principal.owner_id,col,[fact]);
   return {result:{contents:[{uri,mimeType:'application/json',text:JSON.stringify(projected,null,2)}]}};
  }
