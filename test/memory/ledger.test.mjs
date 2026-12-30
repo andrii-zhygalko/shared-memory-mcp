@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {LocalD1,writer,reviewer,localSearch} from './testkit.mjs';
 import {proposeFact,approveProposal,commitProposal,getFact,listFacts,MemoryError} from '../../src/memory/ledger.mjs';
 import {runIndexJob,searchFacts,rebuildIndex} from '../../src/memory/indexer.mjs';
+import {purgeFact,RETENTION_SCHEMA} from '../../src/memory/retention.mjs';
 import {callMemoryTool,handleMemoryMcp,TOOLS} from '../../src/memory/mcp.mjs';
 const root=new URL('../../',import.meta.url),fixture=JSON.parse(readFileSync(new URL('fixtures/embeddings/second-brain.json',root))),t=JSON.parse(readFileSync(new URL('fixtures/memory-sharing/second-brain.json',root))).texts;
 let db,search;
@@ -116,6 +117,88 @@ test('index can be rebuilt entirely from the authoritative registry',async()=>{
 test('an expired worker lease is recovered without creating a new mutation',async()=>{
  await commit(await approved(put()));db.raw.exec("UPDATE memory_index_jobs SET state='running',lease_token='dead-worker',lease_until_ms=0");
  assert.equal((await ready()).status,'indexed');assert.equal(db.raw.prepare('SELECT attempts FROM memory_index_jobs').get().attempts,1);assert.equal(db.raw.prepare('SELECT COUNT(*) n FROM memory_receipts').get().n,1);
+});
+test('claim survives termination before catch and repeated expired leases yield to other jobs',async()=>{
+ await commit(await approved(put()));
+ // Drop the reply after SQLite commits the claim. No job handler or catch runs.
+ const interrupted={prepare:sql=>({bind:(...args)=>({async all(){
+  const result=await db.prepare(sql).bind(...args).all();
+  assert.equal(result.results[0].fact_id,'preference');
+  throw new Error('simulated termination');
+ }})})};
+ const crash=()=>assert.rejects(runIndexJob(interrupted,search),/simulated termination/);
+ const expire=()=>db.raw.exec("UPDATE memory_index_jobs SET lease_until_ms=0 WHERE state='running'");
+ await crash();
+ assert.equal((await runIndexJob(db,search)).status,'idle');
+ expire();
+ await crash();
+ expire();
+ const row=db.raw.prepare("SELECT * FROM memory_index_jobs WHERE fact_id='preference'").get();
+ assert.equal(row.attempts,2);
+ assert.equal(row.state,'running');
+ assert.equal((await runIndexJob(db,search)).status,'idle');
+ await commit(await approved(put('another',t.preference,0,'other')));
+ assert.equal((await runIndexJob(db,search)).status,'indexed');
+ assert.equal((await read(b,{id:'other'})).index_status,'indexed');
+ assert.equal((await read()).index_status,'pending');
+ assert.equal((await ready()).status,'indexed');
+ assert.equal((await read()).content,t.preference);
+});
+test('caught failures back off, allow progress and recover without a terminal attempt limit',async()=>{
+ await commit(await approved(put()));
+ search.state.failAI=true;
+ for(let i=1;i<=7;i++){
+  assert.equal((await ready()).status,'retry_pending');
+  const job=db.raw.prepare('SELECT * FROM memory_index_jobs').get();
+  assert.equal(job.attempts,i);
+  assert.equal(job.state,'pending');
+  assert.equal((await runIndexJob(db,search)).status,'idle');
+  assert.equal((await read()).index_status,'pending');
+ }
+ search.state.failAI=false;
+ await commit(await approved(put('valid',t.preference,0,'second')));
+ assert.equal((await runIndexJob(db,search)).status,'indexed');
+ assert.equal((await read(b,{id:'second'})).index_status,'indexed');
+ assert.equal((await ready()).status,'indexed');
+ assert.equal((await read()).index_status,'indexed');
+});
+test('failed marker storage rolls back the batch and concurrent claimants publish only once on recovery',async()=>{
+ await commit(await approved(put()));
+ db.raw.exec("CREATE TRIGGER broken_marker BEFORE UPDATE OF indexed_version ON memory_facts BEGIN SELECT RAISE(ABORT,'fixture'); END");
+ assert.deepEqual(await runIndexJob(db,search),{status:'retry_pending',error_code:'STORAGE_UNAVAILABLE'});
+ assert.equal((await read()).index_status,'pending');
+ db.raw.exec('DROP TRIGGER broken_marker; UPDATE memory_index_jobs SET available_at_ms=0');
+ const results=await Promise.all([runIndexJob(db,search),runIndexJob(db,search)]);
+ assert.deepEqual(results.map(r=>r.status).sort(),['idle','indexed']);
+ assert.equal(search.state.vectors.size,1);
+ assert.equal((await read()).index_status,'indexed');
+});
+test('invalid input remains queued for investigation without sending it to the provider',async()=>{
+ await commit(await approved(put()));
+ db.raw.exec("UPDATE memory_versions SET payload_json=json_set(payload_json,'$.content','')");
+ assert.deepEqual(await runIndexJob(db,search),{status:'retry_pending',error_code:'INVALID_INDEX_INPUT'});
+ assert.equal(search.state.embeddingCalls,0);
+ assert.equal(db.raw.prepare('SELECT state FROM memory_index_jobs').get().state,'pending');
+});
+test('superseded retry only cleans its old version, failed purge stays recoverable',async()=>{
+ for(const sql of RETENTION_SCHEMA)db.raw.exec(sql);
+ await commit(await approved(put()));
+ search.state.failAI=true;
+ assert.equal((await ready()).status,'retry_pending');
+ await commit(await approved(put('correction',t.corrected,1)));
+ search.state.failAI=false;
+ assert.equal((await runIndexJob(db,search)).status,'indexed');
+ assert.equal((await ready()).status,'superseded');
+ assert.equal((await read()).content,t.corrected);
+ assert.equal(search.state.vectors.size,1);
+ await purgeFact(db,{...a,scopes:['memory:purge']},{collection:'shared',fact_id:'preference'});
+ search.state.failVectors=true;
+ assert.equal((await runIndexJob(db,search)).status,'retry_pending');
+ assert.equal(db.raw.prepare("SELECT count(*) n FROM memory_index_jobs WHERE operation='purge' AND state='pending' AND last_error_code='VECTOR_UNAVAILABLE'").get().n,1);
+ await assert.rejects(read(),error('NOT_FOUND'));
+ search.state.failVectors=false;
+ assert.equal((await ready()).status,'purged');
+ assert.equal(search.state.vectors.size,0);
 });
 test('a delayed indexer cannot publish a stale version after a correction',async()=>{
  await commit(await approved(put()));let release;const gate=new Promise(r=>release=r),original=search.embedding.embed;let started;const entered=new Promise(r=>started=r);

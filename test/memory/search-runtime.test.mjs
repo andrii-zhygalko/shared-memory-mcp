@@ -5,6 +5,7 @@ import {memorySearch,indexMemoryTick,MEMORY_DIMENSIONS,MEMORY_FINGERPRINT} from 
 import {proposeFact,approveProposal,commitProposal} from '../../src/memory/ledger.mjs';
 import {embeddingProvider} from '../../src/memory/vectors.mjs';
 import {callMemoryTool} from '../../src/memory/mcp.mjs';
+import {rebuildIndex} from '../../src/memory/indexer.mjs';
 function bindings(){const calls=[];return {calls,MEMORY_SEARCH_ENABLED:'true',MEMORY_MIN_SIMILARITY:'0.6',MEMORY_REVIEW_ENABLED:'true',GITHUB_OWNER_ID:'12345',MEMORY_REVIEW_COLLECTIONS:'synthetic,shared',MEMORY_SEARCH_COLLECTIONS:'shared',
  AI:{async run(model,{text}){calls.push({model,count:text.length});return {data:text.map(()=>Array(MEMORY_DIMENSIONS).fill(0.01))};}},
  MEMORY_VECTORS:{async upsert(rows){calls.push({vectors:rows.length,owner:rows[0].metadata.owner_id});},async query(){return {matches:[]};},async deleteByIds(){}}};}
@@ -92,4 +93,28 @@ test('cloud defaults, scope and durable status are independent of vector visibil
  db.raw.exec("UPDATE memory_facts SET indexed_fingerprint='obsolete'");
  assert.equal((await read()).semantic_index_status,'reindex_required');
  await assert.rejects(callMemoryTool('get_fact',{collection,id},{db,principal:writer('github-12345','other',[]),...memorySearch(env)}),e=>e.code==='FORBIDDEN');
+});
+
+test('a rebuild starts pending and its first outage uses the initial retry delay',async t=>{
+ const db=await new LocalD1().init(),env={...bindings(),DB:db},principal=writer('github-12345');
+ t.after(()=>db.close());
+ const collection='shared',id='demo.rebuild';
+ const p=await proposeFact(db,principal,{collection,fact_id:id,operation:'put',expected_version:0,content:'Fictional note',source:'fixture'});
+ const args={collection,proposal_id:p.proposal_id};
+ await approveProposal(db,{...principal,scopes:['memory:approve']},{...args,expected_digest:p.digest});
+ await commitProposal(db,principal,args,'put');
+ const status=async()=>(await callMemoryTool('get_fact',{collection,id},{db,principal,...memorySearch(env)})).semantic_index_status;
+ db.raw.exec("UPDATE memory_index_jobs SET attempts=8,available_at_ms=9000000000000,last_error_code='EMBEDDING_UNAVAILABLE'");
+ assert.equal(await status(),'retry_pending');
+ await rebuildIndex(db,{owner_id:principal.owner_id,collection_id:collection});
+ assert.equal(await status(),'pending');
+ env.AI.run=async()=>{throw new Error('fictional outage');};
+ // Freeze the SQLite clock used by SQL_NOW at an exact Julian day.
+ const now=Date.UTC(2030,0,1);
+ db.raw.function('julianday',_=>2440587.5+now/86400000);
+ assert.equal((await indexMemoryTick(env)).status,'retry_pending');
+ const job=db.raw.prepare('SELECT attempts,available_at_ms FROM memory_index_jobs').get();
+ assert.equal(job.attempts,1);
+ assert.equal(job.available_at_ms,now+60000);
+ assert.equal(await status(),'retry_pending');
 });

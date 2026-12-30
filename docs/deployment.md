@@ -174,6 +174,43 @@ data-processing choice. Neither the template nor npm scripts enables it silently
 See [Vectorize metadata indexes](https://developers.cloudflare.com/vectorize/reference/metadata-filtering/)
 and [BGE-M3](https://developers.cloudflare.com/workers-ai/models/bge-m3/).
 
+### Inspecting and recovering indexing jobs
+
+Use an authorized read-only D1 session for the intended database. This query
+groups unfinished jobs without exposing text, identifiers or lease tokens.
+Restrict it to the relevant owner and collections when operating a shared store.
+
+```sql
+SELECT operation, state, last_error_code, count(*) AS jobs,
+       max(attempts) AS most_attempts,
+       min(max(available_at_ms, coalesce(lease_until_ms, 0))) AS earliest_due_ms
+FROM memory_index_jobs
+WHERE state <> 'done'
+GROUP BY operation, state, last_error_code;
+```
+
+Times are Unix milliseconds. A running row with an expired lease can indicate
+an interrupted invocation even with no error code. The atomic claim reserves a
+30-second lease and the next retry time before external work starts. A first
+interruption can be reclaimed after the lease. Subsequent attempts reserve
+2, 4, 8, then 15 minutes from claim, capped at 15 minutes. A caught error also
+requires at least one minute from failure. Processing resumes on an eligible
+tick. Fresh jobs sort by head update time alongside retries by due time, so a
+failing job moves back and later arrivals cannot continually jump a due retry.
+
+Check scheduled outcomes as well as the fixed `memory_index_pending` warnings.
+An abrupt termination can skip logging. Restore the provider, configuration,
+storage or execution capacity and let the scheduler retry. Persistent invalid
+input needs investigation and, where appropriate, a normal approved correction.
+A superseded job cleans up its own version. Delete and purge cleanup also retry
+until successful, including after a partial external deletion. Keep the affected
+collection scheduled until cleanup is confirmed. Never mark jobs done manually,
+reset active leases, replay approvals or edit canonical rows for recovery.
+For a missing job or changed fingerprint, the existing owner-scoped
+`rebuildIndex` helper is a maintenance operation. Pause indexing and verify the
+target collection and backup first. It resets the collection's markers and
+starts each requeued head at zero attempts. Ordinary retries retain their history.
+
 ## Operations and limits
 
 Workers, D1, Vectorize and inference have separate quotas and costs. No zero-cost

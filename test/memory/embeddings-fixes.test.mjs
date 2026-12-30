@@ -186,8 +186,14 @@ test('one fact that cannot be embedded holds back neither the others nor the sem
     const spent = embedding.calls.filter(call => call.texts[0].startsWith('The ') || call.texts[0].includes('poison'));
     assert.ok(spent.length && spent.every(call => call.timeoutMs > 0 && call.timeoutMs <= 8000), 'on-query indexing has one budget');
     embedding.calls.length = 0;
+    const now = Date.UTC(2030, 0, 1);
+    db.raw.function('julianday', _ => 2440587.5 + now / 86400000);
     const res = await syncLocalEmbeddings(db, { embedding, force: true });
     assert.deepEqual([res.status, res.indexed, res.unavailable], ['retry_pending', 2, undefined]);
+    const jobs = (await db.prepare('SELECT attempts FROM memory_index_jobs ORDER BY fact_id').all()).results;
+    assert.deepEqual(jobs.map(job => job.attempts), [1, 1, 1], 'forced reindex starts fresh for pending and completed jobs');
+    const retry = db.raw.prepare("SELECT available_at_ms FROM memory_index_jobs WHERE fact_id='a.poison'").get();
+    assert.equal(retry.available_at_ms, now + 2000, 'local retries still start at two seconds');
     assert.ok(embedding.calls.every(call => call.timeoutMs === undefined), 'reindex has no budget');
   } finally { db.close(); }
 });
