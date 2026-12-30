@@ -325,7 +325,7 @@ export async function syncLocalEmbeddings(db, {
     // A competing search must not reset an active lease or defeat backoff.
     // runIndexJob atomically claims expired leases itself.
     await db.prepare(`UPDATE memory_index_jobs
-      SET state='pending', available_at_ms=0, last_error_code=NULL
+      SET state='pending', attempts=0, available_at_ms=0, last_error_code=NULL
       WHERE owner_id=? AND collection_id=? AND fact_id=? AND version=?
         AND operation='put' AND (state='done' OR (? AND state='pending'))${allowed}`)
       .bind(owner_id, row.collection_id, row.id, row.version, Number(force)).run();
@@ -340,7 +340,7 @@ export async function syncLocalEmbeddings(db, {
     if (off()) { lastError ??= 'EMBEDDINGS_OFF'; break; }
     if (mayIndex && !mayIndex()) { lastError ??= 'INDEX_NOT_ALLOWED'; break; }
     if (expired()) { lastError ??= 'INDEX_BUDGET'; break; }
-    const res = await runIndexJob(db, { embedding: bounded, vectors, owner_id, collections: cols });
+    const res = await runIndexJob(db, { embedding: bounded, vectors, owner_id, collections: cols, localRetry: true });
     if (res.status === 'indexed' || res.status === 'deleted' || res.status === 'purged') { indexed++; onProgress?.(indexed); }
     if (res.status === 'idle') break;
     if (res.status === 'lease_lost') lastError ??= 'INDEX_LEASE_LOST';

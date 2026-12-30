@@ -7,6 +7,7 @@ import { installReviewSchema } from '../../../src/memory/review/schema.mjs';
 import { createReviewApp } from '../../../src/memory/review/app.mjs';
 import { clientPrincipal } from '../../../src/memory/review/identity.mjs';
 import { handleMemoryMcp } from '../../../src/memory/mcp.mjs';
+import { memorySearch } from '../../../src/memory/search-runtime.mjs';
 
 const ORIGIN = 'https://memory.example';
 const SETTINGS = { MEMORY_PUBLIC_ORIGIN: ORIGIN, GITHUB_OWNER_ID: '12345', GITHUB_CLIENT_ID: 'synthetic-app',
@@ -17,7 +18,7 @@ const GRANTS = {
   'synthetic-reader': { userId: 'github-12345', scope: ['memory:read'], props: { connectionId: 'conn-reader' } },
   'synthetic-foreign': { userId: 'github-77777', scope: ['memory:read', 'memory:write'], props: { connectionId: 'conn-foreign' } },
 };
-const offline = { embedding: { fingerprint: 'offline', async embed() { throw new Error('offline'); } }, vectors: {} };
+const offline = memorySearch({ MEMORY_SEARCH_ENABLED: 'false' });
 const TABLES = ['memory_index_jobs', 'memory_receipts', 'memory_approvals', 'memory_proposals', 'memory_versions', 'memory_facts',
   'memory_review_logins', 'memory_review_sessions', 'memory_review_budget'];
 

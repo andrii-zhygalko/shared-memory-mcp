@@ -35,11 +35,16 @@ export default {
     }
   },
   async scheduled(_event, env) {
-    configured(env);
-    const result = await indexMemoryTick(env);
-    if (result.status === 'configuration_unavailable' || result.status === 'retry') {
-      // Status only. Never log memory text, token values or raw exceptions.
-      console.warn('memory_index_pending');
+    let result;
+    try {
+      configured(env);
+      result = await indexMemoryTick(env);
+    } catch {
+      // Keep the invocation failed without exposing a storage or provider exception.
+      throw new Error('memory_index_tick_failed');
+    }
+    if (['configuration_unavailable', 'retry_pending', 'lease_lost'].includes(result.status)) {
+      console.warn('memory_index_pending', result.status);
     }
   }
 };

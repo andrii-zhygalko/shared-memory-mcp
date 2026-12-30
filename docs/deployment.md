@@ -164,13 +164,61 @@ Lexical search needs no AI binding or cron. Semantic/hybrid search requires:
 - An explicitly configured scheduled trigger, for example once per minute.
   The handler processes one scoped job per invocation. Queries never run indexing.
 
-With semantic indexing disabled, normal facts and lexical search remain usable;
-index jobs can remain pending. Semantic-only search fails explicitly, and hybrid
-reports a lexical fallback. Enabling AI/indexing is a separate account-cost and
+With semantic indexing disabled, searches default to lexical and D1 keeps the
+jobs for later. Explicit semantic-only search fails when it needs embeddings,
+and explicit hybrid reports a lexical fallback. See [cloud search and index
+status](architecture.md#cloud-search-and-index-status) for response fields.
+Enabling AI/indexing is a separate account-cost and
 data-processing choice. Neither the template nor npm scripts enables it silently.
 
 See [Vectorize metadata indexes](https://developers.cloudflare.com/vectorize/reference/metadata-filtering/)
 and [BGE-M3](https://developers.cloudflare.com/workers-ai/models/bge-m3/).
+
+### Inspecting and recovering indexing jobs
+
+Use an authorized read-only D1 session for the intended database. This query
+groups unfinished jobs without exposing text, identifiers or lease tokens.
+Restrict it to the relevant owner and collections when operating a shared store.
+
+```sql
+SELECT operation, state, last_error_code, count(*) AS jobs,
+       max(attempts) AS most_attempts,
+       min(max(available_at_ms, coalesce(lease_until_ms, 0))) AS earliest_due_ms
+FROM memory_index_jobs
+WHERE state <> 'done'
+GROUP BY operation, state, last_error_code;
+```
+
+Times are Unix milliseconds. A running row with an expired lease can indicate
+an interrupted invocation even with no error code. The atomic claim reserves a
+30-second lease and the next retry time before external work starts. A first
+interruption can be reclaimed after the lease. Subsequent attempts reserve
+2, 4, 8, then 15 minutes from claim, capped at 15 minutes. A caught error also
+requires at least one minute from failure. Processing resumes on an eligible
+tick. Fresh jobs sort by head update time alongside retries by due time, so a
+failing job moves back and later arrivals cannot continually jump a due retry.
+
+Check scheduled outcomes as well as the fixed `memory_index_pending` warnings.
+An abrupt termination can skip logging. Restore the provider, configuration,
+storage or execution capacity and let the scheduler retry. Persistent invalid
+input needs investigation and, where appropriate, a normal approved correction.
+A superseded job cleans up its own version. Delete and purge cleanup also retry
+until successful, including after a partial external deletion. Keep the affected
+collection scheduled until cleanup is confirmed. Never mark jobs done manually,
+reset active leases, replay approvals or edit canonical rows for recovery.
+For a missing job or changed fingerprint, the existing owner-scoped
+`rebuildIndex` helper is a maintenance operation. Pause indexing and verify the
+target collection and backup first. It resets the collection's markers and
+starts each requeued head at zero attempts. Ordinary retries retain their history.
+
+A completed purge cannot fence an external upsert already in flight. A worker
+that catches a failure after starting publication and losing its lease requeues
+an already completed purge for that ID (`LATE_UPSERT`). It leaves active leases
+alone. A residual vector can still remain if execution stops before recovery
+or the service applies the write after cleanup. Canonical reads still exclude
+the purged fact. If this race is suspected, pause indexing, let in-flight
+writes settle and verify external
+cleanup separately. A maintenance rebuild requeues retained purge tombstones.
 
 ## Operations and limits
 

@@ -39,6 +39,10 @@ const localView=result=>({...result,source:'local-sqlite',note:result.note.repla
  */
 export async function searchFacts(db,principal,args,options={}){
  const result=await search(db,principal,args,options);
+ if(options.describeIndex){
+  result.semantic_indexing=await options.describeIndex(db,principal.owner_id,args.collection,result.candidates);
+  if(result.semantic_indexing!=='enabled')result.pending_current_facts=0;
+ }
  return options.localStore?localView(result):result;
 }
 async function search(db,principal,args,{embedding,vectors,minSimilarity=0,defaultSearchMode='semantic',semanticCollections,lexicalIndex=false,exactLookup=true,abstentionPolicy=null,partialFallback=false}){
