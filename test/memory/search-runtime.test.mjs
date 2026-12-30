@@ -8,7 +8,7 @@ function bindings(){const calls=[];return {calls,MEMORY_SEARCH_ENABLED:'true',ME
  AI:{async run(model,{text}){calls.push({model,count:text.length});return {data:text.map(()=>Array(MEMORY_DIMENSIONS).fill(0.01))};}},
  MEMORY_VECTORS:{async upsert(rows){calls.push({vectors:rows.length,owner:rows[0].metadata.owner_id});},async query(){return {matches:[]};},async deleteByIds(){}}};}
 test('disabled runtime never invokes AI and preserves explicit semantic-unavailable behavior',async()=>{
- const env=bindings();env.MEMORY_SEARCH_ENABLED='false';const runtime=memorySearch(env);assert.equal(runtime.defaultSearchMode,'semantic');await assert.rejects(runtime.embedding.embed('fictional'));
+ const env=bindings();env.MEMORY_SEARCH_ENABLED='false';const runtime=memorySearch(env);assert.equal(runtime.defaultSearchMode,'lexical');await assert.rejects(runtime.embedding.embed('fictional'));
  assert.deepEqual(await indexMemoryTick(env),{status:'disabled'});assert.equal(env.calls.length,0);
 });
 test('opt-in requires a model-specific threshold and a dedicated vector binding; invalid config remains lexical-capable',async()=>{

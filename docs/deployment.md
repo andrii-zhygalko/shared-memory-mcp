@@ -164,9 +164,10 @@ Lexical search needs no AI binding or cron. Semantic/hybrid search requires:
 - An explicitly configured scheduled trigger, for example once per minute.
   The handler processes one scoped job per invocation. Queries never run indexing.
 
-With semantic indexing disabled, normal facts and lexical search remain usable;
-index jobs can remain pending. Semantic-only search fails explicitly, and hybrid
-reports a lexical fallback. Enabling AI/indexing is a separate account-cost and
+With semantic indexing disabled, searches default to lexical and D1 keeps the
+jobs for later. Explicit semantic-only search fails when it needs embeddings,
+and explicit hybrid reports a lexical fallback.
+Enabling AI/indexing is a separate account-cost and
 data-processing choice. Neither the template nor npm scripts enables it silently.
 
 See [Vectorize metadata indexes](https://developers.cloudflare.com/vectorize/reference/metadata-filtering/)

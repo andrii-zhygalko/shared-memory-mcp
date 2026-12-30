@@ -67,6 +67,15 @@ The indexer has durable jobs and leases. A crash can leave a pending/retry job;
 it does not require repeating the fact mutation. Vectors are reconstructible from
 canonical state. The optional scheduled handler processes one scoped job per tick.
 
+### Cloud search and index status
+
+With `MEMORY_SEARCH_ENABLED` absent or set to `"false"`, an omitted mode selects
+lexical search. Enabling semantic search selects hybrid. Invalid settings and
+provider failures give a degraded lexical fallback for hybrid and an explicit
+`SEMANTIC_UNAVAILABLE` error for semantic-only retrieval. Exact ID hits still
+take precedence. Excluded collections never send queries or fact text to the
+model. Local search defaults and local index reporting are unchanged.
+
 ## Why start with lexical search
 
 For a collection capped at 200 non-deleted IDs, exact lookup and BM25 may be
