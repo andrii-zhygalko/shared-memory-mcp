@@ -42,7 +42,7 @@ export async function runIndexJob(db,{embedding,vectors,owner_id,collections,lex
   (SELECT updated_at_ms FROM memory_facts f WHERE f.owner_id=q.owner_id AND f.collection_id=q.collection_id AND f.id=q.fact_id),0),
   version DESC,rowid LIMIT 1) RETURNING *`).bind(token,Number(localRetry),...scopeArgs).all();
  const j=rows.results?.[0];if(!j)return {status:'idle'};
- let code='STORAGE_UNAVAILABLE';
+ let code='STORAGE_UNAVAILABLE',publicationStarted=false;
  try {
   let head=await headFor(db,j);
   if(j.operation==='purge'){
@@ -68,8 +68,10 @@ export async function runIndexJob(db,{embedding,vectors,owner_id,collections,lex
    code='STORAGE_UNAVAILABLE';
    if(!await owned(db,j))return {status:'lease_lost'};
    code='VECTOR_UNAVAILABLE';const space=await namespace(j.owner_id,j.collection_id);
-   await vectors.upsert(await Promise.all(values.map(async(value,chunk)=>({id:await vectorId(j.owner_id,j.collection_id,j.fact_id,j.version,chunk),values:value,
-    namespace:space,metadata:{kind:'fact',owner_id:j.owner_id,collection_id:j.collection_id,fact_id:j.fact_id,version:j.version,chunk,embedding_version:embedding.fingerprint}}))));
+   const entries=await Promise.all(values.map(async(value,chunk)=>({id:await vectorId(j.owner_id,j.collection_id,j.fact_id,j.version,chunk),values:value,
+    namespace:space,metadata:{kind:'fact',owner_id:j.owner_id,collection_id:j.collection_id,fact_id:j.fact_id,version:j.version,chunk,embedding_version:embedding.fingerprint}})));
+   publicationStarted=true;
+   await vectors.upsert(entries);
    code='STORAGE_UNAVAILABLE';head=await headFor(db,j);
    if(!head||head.deleted||head.version!==j.version){
     code='VECTOR_UNAVAILABLE';await removeVersion(vectors,j.owner_id,j.collection_id,j.fact_id,j.version);
@@ -97,7 +99,16 @@ export async function runIndexJob(db,{embedding,vectors,owner_id,collections,lex
   const retry=await db.prepare(`UPDATE memory_index_jobs SET state='pending',lease_token=NULL,lease_until_ms=NULL,
    last_error_code=?,available_at_ms=max(available_at_ms,${SQL_NOW}+?)
    WHERE ${jobWhere} AND state='running'`).bind(code,delay,...key(j)).run();
-  if(!retry.meta.changes)return {status:'lease_lost'};
+  if(!retry.meta.changes){
+   // A purge replaces the put job. Its cleanup may have finished before an
+   // in-flight write landed, even if the provider lost the response. Only
+   // reopen a finished purge for this ID. Never reset a successor's lease.
+   if(publicationStarted)await db.prepare(`UPDATE memory_index_jobs
+    SET state='pending',attempts=0,available_at_ms=0,last_error_code='LATE_UPSERT'
+    WHERE owner_id=? AND collection_id=? AND fact_id=? AND version>=?
+     AND operation='purge' AND state='done'`).bind(j.owner_id,j.collection_id,j.fact_id,j.version).run();
+   return {status:'lease_lost'};
+  }
   return {status:'retry_pending',error_code:code};
  }
 }

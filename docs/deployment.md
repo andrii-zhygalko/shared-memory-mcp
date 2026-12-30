@@ -211,6 +211,15 @@ For a missing job or changed fingerprint, the existing owner-scoped
 target collection and backup first. It resets the collection's markers and
 starts each requeued head at zero attempts. Ordinary retries retain their history.
 
+A completed purge cannot fence an external upsert already in flight. A worker
+that catches a failure after starting publication and losing its lease requeues
+an already completed purge for that ID (`LATE_UPSERT`). It leaves active leases
+alone. A residual vector can still remain if execution stops before recovery
+or the service applies the write after cleanup. Canonical reads still exclude
+the purged fact. If this race is suspected, pause indexing, let in-flight
+writes settle and verify external
+cleanup separately. A maintenance rebuild requeues retained purge tombstones.
+
 ## Operations and limits
 
 Workers, D1, Vectorize and inference have separate quotas and costs. No zero-cost

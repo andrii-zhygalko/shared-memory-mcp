@@ -200,6 +200,30 @@ test('superseded retry only cleans its old version, failed purge stays recoverab
  assert.equal((await ready()).status,'purged');
  assert.equal(search.state.vectors.size,0);
 });
+test('a late upsert that loses its response after purge requeues the completed cleanup',async()=>{
+ for(const sql of RETENTION_SCHEMA)db.raw.exec(sql);
+ await commit(await approved(put()));
+ const entered=Promise.withResolvers(),release=Promise.withResolvers(),upsert=search.vectors.upsert;
+ search.vectors.upsert=async rows=>{
+  entered.resolve();
+  await release.promise;
+  await upsert(rows);
+  throw new Error('fictional lost response');
+ };
+ const slow=runIndexJob(db,search);
+ await entered.promise;
+ db.raw.exec('UPDATE memory_index_jobs SET lease_until_ms=0');
+ await purgeFact(db,{...a,scopes:['memory:purge']},{collection:'shared',fact_id:'preference'});
+ assert.equal((await runIndexJob(db,search)).status,'purged');
+ release.resolve();
+ assert.equal((await slow).status,'lease_lost');
+ assert.equal(search.state.vectors.size,1);
+ await assert.rejects(read(),error('NOT_FOUND'));
+ assert.deepEqual((await searchFacts(db,b,{collection:'shared',query:t.paraphrase},search)).candidates,[]);
+ assert.equal((await runIndexJob(db,search)).status,'purged');
+ assert.equal(search.state.vectors.size,0);
+ assert.equal((await runIndexJob(db,search)).status,'idle');
+});
 test('a delayed indexer cannot publish a stale version after a correction',async()=>{
  await commit(await approved(put()));let release;const gate=new Promise(r=>release=r),original=search.embedding.embed;let started;const entered=new Promise(r=>started=r);
  search.embedding.embed=async text=>{started();await gate;return original(text);};
