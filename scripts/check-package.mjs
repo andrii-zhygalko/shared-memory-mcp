@@ -86,7 +86,7 @@ const RUNTIME_FILES_WITHOUT_GIT = Object.freeze([
   'src/memory/reconciliation.mjs', 'src/memory/recovery/archive.mjs', 'src/memory/recovery/bundle.mjs',
   'src/memory/recovery/cli.mjs', 'src/memory/recovery/legacy-migration.mjs', 'src/memory/recovery/restore.mjs',
   'src/memory/recovery/sqlite.mjs', 'src/memory/recovery/verifiable.mjs', 'src/memory/retention.mjs',
-  'src/memory/review/app.mjs', 'src/memory/review/facade.mjs', 'src/memory/review/identity.mjs',
+  'src/memory/review/app.mjs', 'src/memory/review/compare.mjs', 'src/memory/review/facade.mjs', 'src/memory/review/identity.mjs',
   'src/memory/review/page.mjs', 'src/memory/review/schema.mjs', 'src/memory/review/sync-route.mjs',
   'src/memory/schema.mjs', 'src/memory/search-runtime.mjs', 'src/memory/search.mjs',
   'src/memory/signed-revocation.mjs', 'src/memory/sync.mjs', 'src/memory/trust.mjs', 'src/memory/vectors.mjs',

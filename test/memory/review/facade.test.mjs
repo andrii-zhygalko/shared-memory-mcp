@@ -110,7 +110,7 @@ test('through the entry point: writer proposes, owner approves after GitHub logi
   assert.equal(to.searchParams.get('redirect_uri'), `${ORIGIN}/review/github/callback`); assert.equal(to.searchParams.get('client_id'), 'synthetic-app');
   assert.equal((await go(`/review/github/callback?code=synthetic-code&state=${to.searchParams.get('state')}`)).status, 200);
   const page = (await go('/review')).body;
-  for (const text of ['synthetic / preference: new fact', t.preference, 'fictional-facade-test', 'connection:writer', p.digest]) assert.ok(page.includes(text), text);
+  for (const text of ['New</span> · ', 'synthetic · from v0 to v1', '<h2 class="id title">preference</h2>', t.preference, 'fictional-facade-test', 'connection:writer', p.digest]) assert.ok(page.includes(text), text);
   const values = Object.fromEntries([...page.matchAll(/name="(csrf|collection|proposal_id|expected_digest)" value="([^"]*)"/g)].map(m => [m[1], m[2]]));
   assert.equal((await go('/review/approve', { method: 'POST', body: new URLSearchParams(values).toString() })).status, 303);
   const saved = await tool(WRITER, 'put_fact', { collection: 'synthetic', proposal_id: p.proposal_id });

@@ -10,7 +10,7 @@ import { authorize, approveAndWrite, cleanupExpiredProposals, hash, identifier, 
 import { purgeFact, discardProposal, exportCollection } from '../retention.mjs';
 import { findProposalConflicts, loadCurrentRowsForCollections } from '../trust.mjs';
 import { reviewConfig, reviewerPrincipal } from './identity.mjs';
-import { loginPage, signedInPage, messagePage, reviewPage, purgePage, STYLE_HASH } from './page.mjs';
+import { loginPage, signedInPage, messagePage, reviewPage, batchPage, libraryPage, purgePage, STYLE_HASH } from './page.mjs';
 import { REVIEW_SESSION_TTL_MS, withinLifetime } from '../../platform/credentials.mjs';
 
 // Review authority expires after 12 hours, including sessions issued by an older release.
@@ -62,6 +62,25 @@ const ERRORS = {
   FORBIDDEN: [403, 'Not authorized', 'This session cannot review the requested collection.'],
 };
 
+// Redirect feedback is informational only. Authorization never depends on it.
+function decisionResult(result, submitted, deletion = false) {
+  const params = new URLSearchParams();
+  if (result.written.length) params.set(deletion ? 'deleted' : 'done', result.written.length);
+  if (result.approved_not_written.length) params.set('unsaved', result.approved_not_written.length);
+  const skipped = submitted - result.written.length - result.approved_not_written.length;
+  if (skipped) params.set('skipped', skipped);
+  return redirect('/review?' + params);
+}
+
+function feedback(params) {
+  const counts = {};
+  for (const key of ['done', 'deleted', 'unsaved', 'skipped', 'discarded', 'purged']) {
+    const value = params.get(key);
+    if (params.getAll(key).length === 1 && /^[1-9]\d?$/.test(value) && Number(value) <= MAX_BATCH_APPROVALS) counts[key] = Number(value);
+  }
+  return counts;
+}
+
 /** Fetch injection exists only for local tests in code, never via an HTTP field or binding. */
 export function createReviewApp(env, { githubFetcher = fetch, clock = Date.now } = {}) {
   const config = reviewConfig(env), db = primary(env.DB);
@@ -105,11 +124,19 @@ export function createReviewApp(env, { githubFetcher = fetch, clock = Date.now }
       .bind(principal.owner_id, ...principal.collections, now, ...(id ? [id] : [])).all()).results ?? [];
     if (!rows.length) return [];
     const rowsByCollection = await loadCurrentRowsForCollections(db, principal.owner_id, principal.collections, { now });
+    // Without outgoing links only heads with links can cause an incoming conflict.
+    // Avoid parsing each full head again for every proposal in the window.
+    const linkedHeads = new Map();
+    for (const [collection, list] of rowsByCollection) {
+      for (const row of list) row.payload = JSON.parse(row.payload_json);
+      linkedHeads.set(collection, list.filter(row => row.payload.links?.length));
+    }
     return rows.map(row => {
       let explicit_conflicts = [];
       if (row.operation === 'put') {
-        try { explicit_conflicts = findProposalConflicts(JSON.parse(row.payload_json), rowsByCollection.get(row.collection_id) ?? [], { now }); }
-        catch { explicit_conflicts = []; }
+        const command = JSON.parse(row.payload_json);
+        const heads = command.links?.length ? rowsByCollection : linkedHeads;
+        explicit_conflicts = findProposalConflicts(command, heads.get(row.collection_id) ?? [], { now });
       }
       return { ...row, approval_live: row.approval_expires_at_ms > now, blocked: blocked(row), explicit_conflicts };
     });
@@ -190,7 +217,7 @@ export function createReviewApp(env, { githubFetcher = fetch, clock = Date.now }
       const result = await approveAndWrite(db, session.principal, { collection: values.collection, items: [{ proposal_id: values.proposal_id, expected_digest: values.expected_digest }] });
       await cleanupExpiredProposals(db, config.userId, now);
       if (result.skipped.length) return message(...ERRORS.PROPOSAL_UNAVAILABLE);
-      return redirect(`/review?done=${result.written.length}`);
+      return decisionResult(result, 1, row.operation === 'delete');
     } catch (error) {
       if (!(error instanceof MemoryError)) throw error;
       return message(...(ERRORS[error.code] ?? [400, 'Invalid request', 'No approval recorded.']));
@@ -220,18 +247,25 @@ export function createReviewApp(env, { githubFetcher = fetch, clock = Date.now }
       authorize(session.principal, values.collection, 'memory:approve');
       const items = values.item.map(item => { const [proposal_id, expected_digest, extra] = item.split(':'); return extra === undefined ? { proposal_id, expected_digest } : null; });
       if (items.some(i => !i)) return message(400, 'Invalid form', 'No approval recorded.');
-      const shown = new Map((await proposals(session.principal, now)).map(r => [r.id, r]));
-      const valid = items.filter(i => { const r = shown.get(i.proposal_id); return r && r.status === 'pending' && !r.blocked && r.collection_id === values.collection && r.digest === i.expected_digest; });
-      const result = valid.length ? await approveAndWrite(db, session.principal, { collection: values.collection, items: valid }) : { written: [] };
+      // Check the whole submission before any approval, even beyond the display window.
+      const ids = items.map(i => i.proposal_id);
+      const { owner_id, collections } = session.principal;
+      const deletion = await db.prepare(`SELECT 1 FROM memory_proposals WHERE owner_id=?
+        AND collection_id IN (${collections.map(() => '?').join(',')}) AND operation='delete'
+        AND id IN (${ids.map(() => '?').join(',')}) LIMIT 1`).bind(owner_id, ...collections, ...ids).first();
+      if (deletion) return message(400, 'Individual approval required', 'Deletions require individual approval. No changes were made.');
+      const shown = new Map((await proposals(session.principal, now)).slice(0, PAGE_SIZE).map(r => [r.id, r]));
+      const valid = items.filter(i => { const r = shown.get(i.proposal_id); return r && r.operation === 'put' && r.status === 'pending' && !r.blocked && r.collection_id === values.collection && r.digest === i.expected_digest; });
+      const result = valid.length ? await approveAndWrite(db, session.principal, { collection: values.collection, items: valid }) : { written: [], approved_not_written: [] };
       await cleanupExpiredProposals(db, config.userId, now);
-      return redirect(`/review?done=${result.written.length}`);
+      return decisionResult(result, items.length);
     } catch (error) { return failed(error, { INVALID_DIGEST: [400, 'Invalid form', 'No approval recorded.'] }); }
   }
 
   async function discard(request, now) {
     const { rejected, values, session } = await ownerForm(request, now, ['collection', 'proposal_id']);
     if (rejected) return rejected;
-    try { await discardProposal(db, session.principal, { collection: values.collection, proposal_id: values.proposal_id }); return redirect('/review'); }
+    try { await discardProposal(db, session.principal, { collection: values.collection, proposal_id: values.proposal_id }); return redirect('/review?discarded=1'); }
     catch (error) { return failed(error, { PROPOSAL_UNAVAILABLE: [409, 'Proposal unavailable', 'The proposal was already written or no longer exists.'] }); }
   }
 
@@ -248,7 +282,7 @@ export function createReviewApp(env, { githubFetcher = fetch, clock = Date.now }
       }
       if (values.confirm !== 'permanent') return message(400, 'Missing confirmation', 'No change recorded.');
       await purgeFact(db, session.principal, { collection: values.collection, fact_id: values.fact_id }, now);
-      return redirect('/review');
+      return redirect('/review/library?purged=1');
     } catch (error) { return failed(error, { NOT_FOUND: [404, 'Fact not found', 'No fact to delete with this ID.'] }); }
   }
 
@@ -269,7 +303,7 @@ export function createReviewApp(env, { githubFetcher = fetch, clock = Date.now }
   /** Stored facts, including logically deleted ones whose text is still in history; purged ones are gone. */
   async function storedFacts(principal) {
     const marks = principal.collections.map(() => '?').join(',');
-    return (await db.prepare(`SELECT f.collection_id, f.id, f.version, f.deleted,
+    return (await db.prepare(`SELECT f.rowid AS selector, f.collection_id, f.id, f.version, f.deleted,
       (SELECT v.payload_json FROM memory_versions v WHERE v.owner_id=f.owner_id AND v.collection_id=f.collection_id AND v.fact_id=f.id AND v.operation='put' ORDER BY v.version DESC LIMIT 1) AS last_put,
       (SELECT COUNT(*) FROM memory_versions v WHERE v.owner_id=f.owner_id AND v.collection_id=f.collection_id AND v.fact_id=f.id) AS versions
       FROM memory_facts f WHERE f.owner_id=? AND f.collection_id IN (${marks})
@@ -291,16 +325,28 @@ export function createReviewApp(env, { githubFetcher = fetch, clock = Date.now }
     if (request.method !== 'GET') return message(405, 'Method not allowed', 'Use GET.');
     const session = await currentSession(request, now);
     // GET never writes: login state is created only by the POST that follows.
-    const url = new URL(request.url), focus = UUID.test(url.searchParams.get('p') ?? '') ? url.searchParams.get('p') : null;
+    const url = new URL(request.url), params = url.searchParams;
+    const one = key => params.getAll(key).length === 1 ? params.get(key) : null;
+    const focus = url.pathname === '/review' && UUID.test(one('p') ?? '') ? one('p') : null;
     if (!session) return page(loginPage(focus), 200, { csp: LOGIN_CSP });
-    const done = /^\d{1,2}$/.test(url.searchParams.get('done') ?? '') ? Number(url.searchParams.get('done')) : null;
+    const result = feedback(url.searchParams);
+    if (url.pathname === '/review/library') {
+      return page(libraryPage({ facts: await storedFacts(session.principal), collections: config.collections,
+        csrf: session.csrf, selector: one('fact'), now, result }));
+    }
     if (focus) {
       const rows = await proposals(session.principal, now, focus);
-      const saved = !rows.length && await db.prepare("SELECT 1 FROM memory_proposals WHERE id=? AND owner_id=? AND status='consumed'").bind(focus, config.userId).first();
-      return page(reviewPage({ rows, more: false, csrf: session.csrf, collections: config.collections, facts: [], batchLimit: MAX_BATCH_APPROVALS, focus: { saved: Boolean(saved) } }));
+      const saved = !rows.length && await db.prepare(`SELECT 1 FROM memory_proposals WHERE id=? AND owner_id=? AND status='consumed'
+        AND collection_id IN (${config.collections.map(() => '?').join(',')})`).bind(focus, config.userId, ...config.collections).first();
+      return page(reviewPage({ rows, csrf: session.csrf, focus: { saved: Boolean(saved) } }));
     }
-    const rows = await proposals(session.principal, now), facts = await storedFacts(session.principal);
-    return page(reviewPage({ rows: rows.slice(0, PAGE_SIZE), more: rows.length > PAGE_SIZE, csrf: session.csrf, collections: config.collections, facts, batchLimit: MAX_BATCH_APPROVALS, done }));
+    const rows = await proposals(session.principal, now);
+    const view = { rows: rows.slice(0, PAGE_SIZE), more: rows.length > PAGE_SIZE, csrf: session.csrf };
+    const collection = one('collection');
+    if (url.pathname === '/review/batch' && config.collections.includes(collection)) {
+      return page(batchPage({ ...view, collection }));
+    }
+    return page(reviewPage({ ...view, collections: config.collections, result, item: one('item') }));
   }
 
   return {
@@ -312,6 +358,8 @@ export function createReviewApp(env, { githubFetcher = fetch, clock = Date.now }
       if (request.url.length > 4096) return message(414, 'Request too long', 'Invalid request.');
       try {
         switch (url.pathname) {
+          case '/review/batch':
+          case '/review/library':
           case '/review': return await show(request, now);
           case '/review/login': return await startLogin(request, now);
           case '/review/github/callback': return await finishLogin(request, url, now);
