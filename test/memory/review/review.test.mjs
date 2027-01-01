@@ -644,3 +644,21 @@ test('times are shown to the second, except when a change is smaller than that; 
   assert.ok(update.includes('2099-01-05 16:34:38.900 UTC<span class="meta-old">Was 2099-01-05 16:34:38.795 UTC'));
   assert.ok(update.includes('2020-03-10 16:34:38 UTC<span class="meta-old">Was 2020-03-09 16:34:38 UTC'));
 });
+
+test('an OAuth client is named by its host only when the stored ID proves it; the full ID stays in the details', async () => {
+  const id = '11111111-2222-4333-8444-555555555555', browser = await signedIn();
+  const propose = (subject, n) => proposeFact(db, { ...writer, subject }, put(`proposer-${n}`, t.preference, 0, { fact_id: `proposer.${n}` }));
+  const cases = [
+    [`oauth:claude.ai:${id}`, 'claude.ai'],
+    [`oauth:Ab3_random-client:${id}`, null],
+    // 40 characters may be the start of a longer host, so it is not presented as the host.
+    [`oauth:${'a'.repeat(30)}.claude.ai:${id}`, null],
+    ['oauth:claude.ai:not-a-connection', null],
+    ['connection:claude.ai', null]
+  ];
+  for (const [n, [creator, name]] of cases.entries()) {
+    const p = await propose(creator, n), html = (await browser.go('/review?item=' + p.proposal_id)).body;
+    assert.ok(html.includes(`Proposed by</dt><dd>${name ?? creator}</dd>`), creator);
+    assert.ok(html.includes(`Full proposer ID</p><pre>${creator}</pre></details>`), creator);
+  }
+});

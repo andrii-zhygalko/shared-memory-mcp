@@ -192,6 +192,13 @@ function workspace(area, count, list, reader, csrf, result, notice = '') {
 const box = (title, escapedText, kind = '') => `<section class="box ${kind}"><h3 class="tag">${title}</h3><p class="copy">${escapedText}</p></section>`;
 const field = (label, value) => `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`;
 
+// clientLabel in auth/registry.mjs stores the host of an https client ID, cut at 40 characters.
+// Shorten only to a host that cannot have been cut. Random client IDs contain no dot and stay whole.
+function proposer(creator) {
+  const host = /^oauth:([a-z0-9-]+(?:\.[a-z0-9-]+)+):[0-9a-f-]{36}$/.exec(creator)?.[1];
+  return host && host.length < 40 ? host : creator;
+}
+
 const operation = row => row.operation === 'delete' ? 'Delete' : row.expected_version ? 'Update' : 'New';
 const label = kind => `<span class="label${kind === 'Delete' ? ' danger' : ''}">${icon(kind)}${kind}</span>`;
 const approvablePut = row => row.status === 'pending' && row.operation === 'put' && !row.blocked;
@@ -267,10 +274,10 @@ ${conflicts.length ? `<section class="warn"><h3>Explicit conflict if approved</h
     `<li>${esc(c.type)} ${esc(c.direction)} ${esc(c.target_id)} (v${esc(c.target_version ?? '?')})</li>`).join('')}</ul></section>` : ''}
 ${comparison(command, head, row.head_version, batch)}
 <dl>${deletion ? (head ? metadata(head) : '') : metadata(command, head)}
-${field('Proposed by', row.creator)}${field('Review by', display(time(row.expires_at_ms)))}</dl>
+${field('Proposed by', proposer(row.creator))}${field('Review by', display(time(row.expires_at_ms)))}</dl>
 ${deletion ? (head ? evidence(head) : '') : evidence(command, head)}
-<details><summary>Exact command and digest${batch ? `<span class="sr"> · ${esc(row.fact_id)} · ${esc(row.id)}</span>` : ''}</summary>
-<pre>${esc(JSON.stringify(command, null, 2))}</pre><p>SHA-256 of the command bound to the owner</p><pre>${esc(row.digest)}</pre></details>
+<details><summary>Exact command, digest and proposer ID${batch ? `<span class="sr"> · ${esc(row.fact_id)} · ${esc(row.id)}</span>` : ''}</summary>
+<pre>${esc(JSON.stringify(command, null, 2))}</pre><p>SHA-256 of the command bound to the owner</p><pre>${esc(row.digest)}</pre><p>Full proposer ID</p><pre>${esc(row.creator)}</pre></details>
 ${batch ? '' : decision(row, csrf)}</article>`;
 }
 

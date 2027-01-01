@@ -105,8 +105,10 @@ shows up to 60 proposals, including a separate group for approvals that
 have not been saved. On small screens, use **Show list** to switch items.
 A proposal link (`/review?p=…`) opens just that proposal after sign-in.
 
-Check the text, changed fields and evidence before approving. **Exact
-command and digest** shows the complete operation. A version conflict
+Check the text, changed fields and evidence before approving. For OAuth
+clients identified by a web address, **Proposed by** shows its host, such as
+`claude.ai`. **Exact command, digest and proposer ID** shows the complete
+operation and the full ID of the connection. A version conflict
 blocks approval. An explicit contradiction or supersession warns that
 approval will mark facts as contested. Discarding removes proposal text.
 
