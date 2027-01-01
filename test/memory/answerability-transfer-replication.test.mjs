@@ -15,6 +15,9 @@ const readJson = async path => JSON.parse(await readFile(new URL(path, root), 'u
 
 async function evaluateRuleOnly(datasetPath, vectorPath) {
   const doc = await readJson(datasetPath), fixture = await readJson(vectorPath);
+  // The frozen synthetic fixture has facts valid only until 2027-01-01. Keep them current in memory:
+  // the hash-bound file must not change, and the ledger checks validity against the real clock.
+  for (const fact of doc.facts) if (fact.expires_at === '2027-01-01') fact.expires_at = '2999-01-01';
   const env = await buildBenchmarkEnv(doc, fixture);
   const rows = [], results = [];
   try {
