@@ -405,3 +405,25 @@ test('a proposal carrying HTML, a fake approve form and instructions is shown as
   assert.equal(forms.length, 1); assert.equal(forms[0].proposal_id, p.proposal_id); assert.equal(forms[0].expected_digest, p.digest);
   assert.equal(count('memory_approvals'), 0); assert.equal(count('memory_facts'), 0);
 });
+
+test('batch review omits deletions and a mixed submission fails before any approval', async () => {
+  const browser = await signedIn();
+  await stored(browser);
+  const del = await proposeFact(db, writer, { collection: 'shared', request_id: 'hide', fact_id: 'preference', operation: 'delete', expected_version: 1 });
+  const a = await proposeFact(db, writer, put('first', t.corrected, 0, { fact_id: 'first' }));
+  const b = await proposeFact(db, writer, put('second', t.stale, 0, { fact_id: 'second' }));
+  const page = (await browser.go('/review')).body;
+  assert.match(page, /Deletions require individual approval/);
+  const [form] = formsFor(page, '/review/approve-all');
+  assert.deepEqual([...page.matchAll(/name="item" value="([^"]+)"/g)].map(m => m[1]).sort(),
+    [a, b].map(p => p.proposal_id + ':' + p.digest).sort());
+  const before = allText();
+  const body = new URLSearchParams([['csrf', form.csrf], ['collection', 'shared'],
+    ...[a, del].map(p => ['item', p.proposal_id + ':' + p.digest])]).toString();
+  assert.equal((await browser.go('/review/approve-all', { method: 'POST', body })).status, 400);
+  assert.equal(allText(), before);
+  const [individual] = approveForms((await browser.go('/review?p=' + del.proposal_id)).body);
+  const result = await browser.go('/review/approve', { method: 'POST', form: individual });
+  assert.equal(result.status, 303);
+  assert.equal(db.raw.prepare('SELECT deleted FROM memory_facts WHERE id=?').get('preference').deleted, 1);
+});

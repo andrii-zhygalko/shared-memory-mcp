@@ -220,8 +220,15 @@ export function createReviewApp(env, { githubFetcher = fetch, clock = Date.now }
       authorize(session.principal, values.collection, 'memory:approve');
       const items = values.item.map(item => { const [proposal_id, expected_digest, extra] = item.split(':'); return extra === undefined ? { proposal_id, expected_digest } : null; });
       if (items.some(i => !i)) return message(400, 'Invalid form', 'No approval recorded.');
-      const shown = new Map((await proposals(session.principal, now)).map(r => [r.id, r]));
-      const valid = items.filter(i => { const r = shown.get(i.proposal_id); return r && r.status === 'pending' && !r.blocked && r.collection_id === values.collection && r.digest === i.expected_digest; });
+      // Check the whole submission before any approval, even beyond the display window.
+      const ids = items.map(i => i.proposal_id);
+      const { owner_id, collections } = session.principal;
+      const deletion = await db.prepare(`SELECT 1 FROM memory_proposals WHERE owner_id=?
+        AND collection_id IN (${collections.map(() => '?').join(',')}) AND operation='delete'
+        AND id IN (${ids.map(() => '?').join(',')}) LIMIT 1`).bind(owner_id, ...collections, ...ids).first();
+      if (deletion) return message(400, 'Individual approval required', 'Deletions require individual approval. No changes were made.');
+      const shown = new Map((await proposals(session.principal, now)).slice(0, PAGE_SIZE).map(r => [r.id, r]));
+      const valid = items.filter(i => { const r = shown.get(i.proposal_id); return r && r.operation === 'put' && r.status === 'pending' && !r.blocked && r.collection_id === values.collection && r.digest === i.expected_digest; });
       const result = valid.length ? await approveAndWrite(db, session.principal, { collection: values.collection, items: valid }) : { written: [] };
       await cleanupExpiredProposals(db, config.userId, now);
       return redirect(`/review?done=${result.written.length}`);

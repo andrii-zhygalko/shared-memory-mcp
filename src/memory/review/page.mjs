@@ -104,7 +104,7 @@ ${content === null ? '' : `<pre>${esc(content)}</pre>`}
 /** One form per collection: the approvable pending proposals shown above, each bound to its digest. */
 function approveAll(pending, csrf, limit) {
   const byCollection = new Map();
-  for (const row of pending.filter(r => !r.blocked)) byCollection.set(row.collection_id, [...(byCollection.get(row.collection_id) ?? []), row]);
+  for (const row of pending.filter(r => r.operation === 'put' && !r.blocked)) byCollection.set(row.collection_id, [...(byCollection.get(row.collection_id) ?? []), row]);
   return [...byCollection].filter(([, list]) => list.length > 1).map(([collection, list]) => {
     const items = list.slice(0, limit);
     return `<form method="post" action="/review/approve-all">${hidden({ csrf, collection })}${items.map(r => `<input type="hidden" name="item" value="${esc(`${r.id}:${r.digest}`)}">`).join('')}
@@ -125,6 +125,7 @@ export function reviewPage({ rows, more, csrf, collections, facts = [], batchLim
 ${done === null ? '' : `<p><strong>${done === 1 ? 'Saved 1 fact.' : `Saved ${esc(done)} facts.`}</strong></p>`}
 <form method="post" action="/review/logout">${hidden({ csrf })}<button>Sign out</button></form>
 ${section('Pending', pending, 'No pending proposals.')}
+${pending.some(r => r.operation === 'delete') ? '<p>Deletions require individual approval.</p>' : ''}
 ${approveAll(pending, csrf, batchLimit)}
 ${approved.length ? section('Approved but not saved', approved, '') : ''}
 ${more ? '<p>Only the oldest proposals are shown; the others will appear later.</p>' : ''}
