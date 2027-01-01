@@ -10,7 +10,7 @@ import { authorize, approveAndWrite, cleanupExpiredProposals, hash, identifier, 
 import { purgeFact, discardProposal, exportCollection } from '../retention.mjs';
 import { findProposalConflicts, loadCurrentRowsForCollections } from '../trust.mjs';
 import { reviewConfig, reviewerPrincipal } from './identity.mjs';
-import { loginPage, signedInPage, messagePage, reviewPage, libraryPage, purgePage, STYLE_HASH } from './page.mjs';
+import { loginPage, signedInPage, messagePage, reviewPage, batchPage, libraryPage, purgePage, STYLE_HASH } from './page.mjs';
 import { REVIEW_SESSION_TTL_MS, withinLifetime } from '../../platform/credentials.mjs';
 
 // Review authority expires after 12 hours, including sessions issued by an older release.
@@ -124,11 +124,19 @@ export function createReviewApp(env, { githubFetcher = fetch, clock = Date.now }
       .bind(principal.owner_id, ...principal.collections, now, ...(id ? [id] : [])).all()).results ?? [];
     if (!rows.length) return [];
     const rowsByCollection = await loadCurrentRowsForCollections(db, principal.owner_id, principal.collections, { now });
+    // Without outgoing links only heads with links can cause an incoming conflict.
+    // Avoid parsing each full head again for every proposal in the window.
+    const linkedHeads = new Map();
+    for (const [collection, list] of rowsByCollection) {
+      for (const row of list) row.payload = JSON.parse(row.payload_json);
+      linkedHeads.set(collection, list.filter(row => row.payload.links?.length));
+    }
     return rows.map(row => {
       let explicit_conflicts = [];
       if (row.operation === 'put') {
-        try { explicit_conflicts = findProposalConflicts(JSON.parse(row.payload_json), rowsByCollection.get(row.collection_id) ?? [], { now }); }
-        catch { explicit_conflicts = []; }
+        const command = JSON.parse(row.payload_json);
+        const heads = command.links?.length ? rowsByCollection : linkedHeads;
+        explicit_conflicts = findProposalConflicts(command, heads.get(row.collection_id) ?? [], { now });
       }
       return { ...row, approval_live: row.approval_expires_at_ms > now, blocked: blocked(row), explicit_conflicts };
     });
@@ -328,11 +336,17 @@ export function createReviewApp(env, { githubFetcher = fetch, clock = Date.now }
     }
     if (focus) {
       const rows = await proposals(session.principal, now, focus);
-      const saved = !rows.length && await db.prepare("SELECT 1 FROM memory_proposals WHERE id=? AND owner_id=? AND status='consumed'").bind(focus, config.userId).first();
-      return page(reviewPage({ rows, more: false, csrf: session.csrf, collections: config.collections, facts: [], batchLimit: MAX_BATCH_APPROVALS, focus: { saved: Boolean(saved) } }));
+      const saved = !rows.length && await db.prepare(`SELECT 1 FROM memory_proposals WHERE id=? AND owner_id=? AND status='consumed'
+        AND collection_id IN (${config.collections.map(() => '?').join(',')})`).bind(focus, config.userId, ...config.collections).first();
+      return page(reviewPage({ rows, csrf: session.csrf, focus: { saved: Boolean(saved) } }));
     }
     const rows = await proposals(session.principal, now);
-    return page(reviewPage({ rows: rows.slice(0, PAGE_SIZE), more: rows.length > PAGE_SIZE, csrf: session.csrf, collections: config.collections, batchLimit: MAX_BATCH_APPROVALS, result }));
+    const view = { rows: rows.slice(0, PAGE_SIZE), more: rows.length > PAGE_SIZE, csrf: session.csrf };
+    const collection = one('collection');
+    if (url.pathname === '/review/batch' && config.collections.includes(collection)) {
+      return page(batchPage({ ...view, collection }));
+    }
+    return page(reviewPage({ ...view, collections: config.collections, result, item: one('item') }));
   }
 
   return {
@@ -344,6 +358,7 @@ export function createReviewApp(env, { githubFetcher = fetch, clock = Date.now }
       if (request.url.length > 4096) return message(414, 'Request too long', 'Invalid request.');
       try {
         switch (url.pathname) {
+          case '/review/batch':
           case '/review/library':
           case '/review': return await show(request, now);
           case '/review/login': return await startLogin(request, now);

@@ -1,4 +1,5 @@
 /** Owner review pages. Only trusted static markup and individually escaped data. */
+import { compareWords } from './compare.mjs';
 import { escapeHtml as esc } from '../../platform/html.mjs';
 
 // The CSP permits only these exact bytes.
@@ -13,7 +14,7 @@ export const STYLE = `:root {
  :root{--paper:#18191b;--ink:#f7f7f6;--dim:#b8bbc0;--rule:#3b3d41;--wash:#212326;--warm:#37281f;--rust:#ffb175;--red:#ffa39c;--rose:#492726;--green:#94e6bb;--mint:#1c4030}
 }
 *{box-sizing:border-box;min-width:0;overflow-wrap:anywhere}
-body,h1,h2,p,dl,dd,pre{margin:0}
+body,h1,h2,h3,p,dl,dd,pre{margin:0}
 a{color:inherit;text-underline-offset:4px}
 a:hover,summary:hover{color:var(--rust)}
 :focus-visible{outline:3px solid var(--rust);outline-offset:3px}
@@ -30,7 +31,7 @@ nav a,.btn,.item,.brand,.exit{text-decoration:none}
 nav{gap:26px}
 nav a{min-height:74px;border-block:3px solid transparent;color:var(--dim);font-weight:600;font-size:15px}
 nav [aria-current]{color:var(--ink);border-bottom-color:var(--hot)}
-nav small{background:var(--wash);padding:1px 7px;border-radius:6px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .bar form{margin-left:auto}
 .exit{background:none;border:none;cursor:pointer;color:var(--dim);font-size:14px;padding-block:12px}
 main{padding-block:40px 56px}
@@ -62,7 +63,7 @@ del,ins{padding:1px 2px;border-radius:3px}
 del{color:var(--red);background:var(--rose)}
 ins{color:var(--green);background:var(--mint);text-decoration-thickness:1px;text-underline-offset:3px}
 dl{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-block:24px}
-dd{font-size:15px;margin-top:4px;font-weight:500}
+dd{white-space:pre-wrap;unicode-bidi:plaintext;font-size:15px;margin-top:4px;font-weight:500}
 details{border-block:1px solid var(--rule);margin-top:16px}
 summary{cursor:pointer;font-size:15px;font-weight:600;padding:15px 0}
 pre{white-space:pre-wrap;font-size:14px;background:var(--wash);padding:16px;margin-bottom:14px}
@@ -76,7 +77,6 @@ pre{white-space:pre-wrap;font-size:14px;background:var(--wash);padding:16px;marg
 .single{max-width:680px;margin:6vh auto}
 .single>p, .single h1{margin-bottom:20px}
 .mobile{display:none}
-.group{margin:22px 0 0;padding-left:12px}
 @media(max-width:980px){
  .bar,main{padding-inline:22px}
  .layout{gap:3%;grid-template-columns:32% 1fr}
@@ -94,9 +94,8 @@ pre{white-space:pre-wrap;font-size:14px;background:var(--wash);padding:16px;marg
  .layout{display:block}
  main{padding-block:18px 36px}
  aside>h1{font-size:23px}
- aside>p,#queue:not(:target){display:none}
- .mobile{display:block;margin:0 0 12px;border-top:0}
- .mobile{padding-block:10px;min-height:44px}
+ aside>p,#queue:not(:target):not(:has(#unsaved:target)){display:none}
+ .mobile{display:block;margin-bottom:12px;padding-block:10px;min-height:44px}
   .reader{border:0;padding:0}
  .id.title{font-size:25px;margin-top:8px}
  .lead{margin-bottom:18px}
@@ -110,7 +109,7 @@ pre{white-space:pre-wrap;font-size:14px;background:var(--wash);padding:16px;marg
 button{font:inherit;cursor:pointer;color:inherit;background:var(--paper)}
 ul,ol{list-style:none;padding:0;margin:0}
 form{margin:0}
-.item,.block{display:block}
+.item{display:block}
 .notice{padding:14px 18px;border-left:4px solid var(--green);background:var(--mint);margin-bottom:20px}
 .notice a,.warn a{font-weight:600}
 .section{font-size:20px;margin-block:24px 12px}
@@ -123,19 +122,19 @@ aside .btn{width:100%;margin-top:12px}
 .changed{color:var(--rust)}
 .evidence{padding:12px 0}
 .evidence pre{margin:6px 0;white-space:pre-wrap}
-p + .btn,details p,.back{margin-block:14px}
+details p,.back{margin-block:14px}
 .back{display:inline-block;padding-block:10px}
 .btn.danger{border-color:var(--red)}
 .btn.danger:hover{background:var(--rose);color:var(--red)}
 .primary:hover{color:#181818}
-#content:focus{outline:none}
+#queue:target{scroll-margin:10px}
 @media(max-width:480px){
  .bar{gap:0}
  .actions form,.actions .btn{width:100%}
  .btn{white-space:normal}
  .single h1{font-size:27px}
 }`;
-export const STYLE_HASH = 'sha256-jI3iE62Jc+qkUFvbSgTMqdaTlk9YYnEzYM9HWXEVXuI=';
+export const STYLE_HASH = 'sha256-5pmEsRz/uMbL9RRgrS4lHqTRmfadQ/HzJpF/1fW/MQ8=';
 
 const time = ms => new Date(ms).toISOString();
 const display = iso => iso ? iso.replace('T', ' ').replace(/(:\d\d)\.000Z$/, '$1 UTC').replace(/Z$/, ' UTC') : 'No expiry';
@@ -155,8 +154,8 @@ const icon = name => `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" st
 
 function doc(title, body, area, csrf) {
   const tab = (name, url) => `<a href="${url}"${area === name ? ' aria-current="page"' : ''}>${icon(name)}${name}</a>`;
-  const nav = area ? `<nav aria-label="Workspace">${tab('Inbox', '/review')}${tab('Library', '/review/library')}</nav>
-<form method="post" action="/review/logout">${hidden({ csrf })}<button class="exit">Sign out</button></form>` : '';
+  const logout = csrf ? `<form method="post" action="/review/logout">${hidden({ csrf })}<button class="exit">Sign out</button></form>` : '';
+  const nav = area ? `<nav aria-label="Workspace">${tab('Inbox', '/review')}${tab('Library', '/review/library')}</nav>${logout}` : '';
   return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(title)} · Shared Memory</title><style>${STYLE}</style><body><a class="skip" href="#content">Skip to content</a>
 <header><div class="bar"><a class="brand" href="/review">${icon('brand')}Shared Memory</a>${nav}</div></header>
@@ -192,67 +191,83 @@ function workspace(area, count, list, reader, csrf, result, notice = '') {
 const box = (title, escapedText, kind = '') => `<section class="box ${kind}"><h3 class="tag">${title}</h3><p class="copy">${escapedText}</p></section>`;
 const field = (label, value) => `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`;
 
-function evidenceSection(command) {
-  const parts = [];
-  if (Array.isArray(command.links)) {
-    const items = command.links.length
-      ? command.links.map(link => `<li>${esc(String(link?.type ?? ''))} -&gt; ${esc(String(link?.target_id ?? ''))}</li>`).join('')
-      : '<li>(none)</li>';
-    parts.push(`<h4>Links</h4><ul>${items}</ul>`);
-  }
-  if (Array.isArray(command.witnesses)) {
-    const items = command.witnesses.length
-      ? command.witnesses.map(witness => {
-        const fields = Object.entries(witness ?? {}).filter(([key]) => key !== 'kind')
-          .map(([key, value]) => ` <code>${esc(key)}=${esc(typeof value === 'string' ? JSON.stringify(value) : JSON.stringify(value) ?? String(value))}</code>`).join('');
-        return `<li>${esc(String(witness?.kind ?? ''))}${fields}</li>`;
-      }).join('')
-      : '<li>(none)</li>';
-    parts.push(`<h4>Witnesses</h4><ul>${items}</ul>`);
-  }
-  return parts.join('');
+const operation = row => row.operation === 'delete' ? 'Delete' : row.expected_version ? 'Update' : 'New';
+const label = kind => `<span class="label${kind === 'Delete' ? ' danger' : ''}">${icon(kind)}${kind}</span>`;
+const approvablePut = row => row.status === 'pending' && row.operation === 'put' && !row.blocked;
+
+function metadata(command, head) {
+  return [['source', 'Source'], ['valid_from', 'Valid from'], ['expires_at', 'Valid until'], ['observed_at', 'Observed']]
+    .map(([key, title]) => {
+      const format = value => key === 'source' ? value : display(value);
+      const value = format(command[key]);
+      if (!head || head[key] === command[key]) return field(title, value);
+      return `<div><dt>${title}</dt><dd class="changed">${esc(value)}<span class="meta-old">Was ${esc(format(head[key]))}</span></dd></div>`;
+    }).join('');
 }
 
-function conflictSection(row) {
-  const conflicts = Array.isArray(row.explicit_conflicts) ? row.explicit_conflicts : [];
-  if (!conflicts.length) return '';
-  const items = conflicts.map(c => `<li>${esc(String(c.type ?? ''))} ${esc(String(c.direction ?? ''))} ${esc(String(c.target_id ?? ''))} (v${esc(String(c.target_version ?? '?'))})</li>`).join('');
-  return `<h4>Explicit conflict if approved</h4><p>Nothing changes while this proposal is pending. If approved, both facts show as contested until resolved by a normal versioned change or deletion.</p><ul>${items}</ul>`;
+function evidence(command, head) {
+  return [['links', 'Links'], ['witnesses', 'Witnesses']].map(([key, title]) => {
+    if (!command[key] && !head?.[key]) return '';
+    const value = data => data ? JSON.stringify(data, null, 2) : 'None';
+    const current = value(head?.[key]), next = value(command[key]);
+    const changed = head && current !== next;
+    return `<section class="evidence"><h3 class="tag">${title}${changed ? ' changed' : ''}</h3>
+${changed ? `<p>Current</p><pre>${esc(current)}</pre><p>Proposed</p>` : ''}<pre>${esc(next)}</pre></section>`;
+  }).join('');
 }
 
-function versionLine(row) {
-  const current = row.head_version === null ? 'none' : `v${row.head_version}${row.head_deleted ? ' (deleted)' : ''}`;
-  return `from v${row.expected_version} to v${row.expected_version + 1}; current: ${current}`;
+function comparison(command, head, version, batch) {
+  const put = command.operation === 'put';
+  const identical = head && put && head.content === command.content;
+  const compare = head && put && !identical && !batch;
+  const diff = compare ? compareWords(head.content, command.content) : null;
+  const render = (parts, tag) => parts.map(({ text, changed }) =>
+    changed ? `<${tag}>${esc(text)}</${tag}>` : esc(text)).join('');
+  let html = compare && !diff ? '<p class="small">Changes are not highlighted. Both full texts follow.</p>' : '';
+  if (identical) html += `<p><strong>Content unchanged</strong> from v${esc(version)}.</p>`;
+  if (head && !identical) html += box(`${put ? 'Current content' : 'Content to be hidden'} (v${esc(version)})`,
+    diff ? render(diff.before, 'del') : esc(head.content));
+  if (put) html += box(`<span class="accent">${identical ? 'Current and proposed content' : 'Proposed content'}</span>`,
+    diff ? render(diff.after, 'ins') : esc(command.content), 'next');
+  return html;
 }
-function card(row, csrf) {
-  const command = JSON.parse(row.payload_json), put = row.operation === 'put';
-  const kind = put ? (row.expected_version === 0 ? 'new fact' : 'update') : 'logical deletion';
+
+function decision(row, csrf) {
+  const allowed = row.status === 'pending' && !row.blocked;
+  const deletion = row.operation === 'delete';
+  const values = { csrf, collection: row.collection_id, proposal_id: row.id };
+  const approve = `<form method="post" action="/review/approve">${hidden({ ...values, expected_digest: row.digest })}
+<button class="btn ${deletion ? 'danger' : 'primary'}">${deletion ? 'Approve deletion' : `${icon('check')}Approve and save`}</button></form>`;
+  return `<div class="actions">${allowed ? approve : ''}
+<form method="post" action="/review/discard">${hidden(values)}<button class="btn">Discard proposal</button></form></div>
+<p class="small">${allowed && !deletion ? 'Approval attempts to save this exact command immediately. ' : ''}Discarding deletes the proposal text.</p>`;
+}
+
+function card(row, csrf, batch = false) {
+  const command = JSON.parse(row.payload_json);
   const head = row.head_payload && !row.head_deleted ? JSON.parse(row.head_payload) : null;
-  const details = [['Collection', row.collection_id], ['Fact ID', row.fact_id], ['Version', versionLine(row)], ['Proposed by', row.creator],
-    ['Created', time(row.created_at_ms)], ['Proposal expires', time(row.expires_at_ms)],
-    ...(put ? [['Source', command.source], ['Observed at', command.observed_at], ['Valid from', command.valid_from], ['Valid until', command.expires_at ?? 'no expiry']] : [])];
-  const reject = `<form method="post" action="/review/discard">${hidden({ csrf, collection: row.collection_id, proposal_id: row.id })}
-<button>Reject and delete proposal</button></form>`;
-  let decision;
-  if (row.status === 'approved') {
-    decision = row.approval_live
-      ? `<p><strong>Approved but not yet saved</strong> (the fact changed in the meantime, or another proposal targeted the same fact). The client can still write it until ${esc(time(row.approval_expires_at_ms))}, if the version allows it; otherwise reject it.</p>`
-      : '<p><strong>Approval expired.</strong> It will not be written; the client must submit a new proposal.</p>';
-    decision += reject;
-  } else if (row.blocked) {
-    decision = `<p><strong>Cannot approve:</strong> ${esc(row.blocked)}</p>${reject}`;
-  } else {
-    decision = `<form method="post" action="/review/approve">${hidden({ csrf, collection: row.collection_id, proposal_id: row.id, expected_digest: row.digest })}
-<button>Approve and save</button></form>${reject}
-<p>Approving immediately saves this exact content. Rejecting immediately deletes the proposal text. Without a decision, the proposal expires and is deleted.</p>`;
-  }
-  return `<article id="p-${esc(row.id)}"><h3>${esc(row.collection_id)} / ${esc(row.fact_id)}: ${esc(kind)}</h3><dl>${details.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
-${put ? conflictSection(row) : ''}
-${put ? evidenceSection(command) : ''}
-${put ? `<h4>Proposed content</h4><pre>${esc(command.content)}</pre>` : ''}
-${head ? `<h4>${put ? 'Current content' : 'Content to be hidden'} (v${esc(row.head_version)})</h4><pre>${esc(head.content)}</pre>` : ''}
-<details><summary>Exact command and digest</summary><pre>${esc(JSON.stringify(command, null, 2))}</pre>
-<p>SHA-256 of the command bound to the owner: <code>${esc(row.digest)}</code></p></details>${decision}</article>`;
+  const conflicts = row.explicit_conflicts ?? [];
+  const pending = row.status === 'pending';
+  const deletion = row.operation === 'delete';
+  const current = row.head_version === null ? 'none' : `v${row.head_version}${row.head_deleted ? ' (deleted)' : ''}`;
+  const approval = row.approval_live
+    ? `Approval is live until ${esc(display(time(row.approval_expires_at_ms)))}. The client can still write if version and capacity allow.`
+    : 'Approval expired. A new proposal is required.';
+  return `<article id="p-${esc(row.id)}">
+<div class="row">${label(operation(row))} · ${icon('folder')}${esc(row.collection_id)} · from v${esc(row.expected_version)} to v${esc(row.expected_version + 1)} · current: ${esc(current)}</div>
+<h2 class="id title">${esc(row.fact_id)}</h2><p class="lead small">Submitted ${esc(display(time(row.created_at_ms)))}</p>
+${pending ? '' : `<p class="warn"><strong>Approved but not saved.</strong> ${approval}</p>`}
+${row.blocked ? `<p class="warn"><strong>${pending ? 'Cannot approve:' : 'Version conflict:'}</strong> ${esc(row.blocked)}</p>` : ''}
+${deletion ? '<p class="warn danger"><strong>Logical deletion.</strong> Agents will stop receiving this fact. Its text stays in history and the ID cannot be reused.</p>' : ''}
+${conflicts.length ? `<section class="warn"><h3>Explicit conflict if approved</h3><p>Both facts will be contested until resolved.</p><ul>${conflicts.map(c =>
+    `<li>${esc(c.type)} ${esc(c.direction)} ${esc(c.target_id)} (v${esc(c.target_version ?? '?')})</li>`).join('')}</ul></section>` : ''}
+${comparison(command, head, row.head_version, batch)}
+<dl>${deletion ? (head ? metadata(head) : '') : metadata(command, head)}
+${field('Proposed by', row.creator)}${field('Review by', display(time(row.expires_at_ms)))}</dl>
+${deletion ? (head ? evidence(head) : '') : evidence(command, head)}
+<details><summary>Exact command and digest${batch ? `<span class="sr"> · ${esc(row.fact_id)} · ${esc(row.id)}</span>` : ''}</summary>
+<pre>${esc(JSON.stringify(command, null, 2))}</pre><p>SHA-256 of the command bound to the owner</p><pre>${esc(row.digest)}</pre></details>
+${batch ? '' : decision(row, csrf)}</article>`;
 }
 
 const explanations = {
@@ -278,7 +293,7 @@ export function libraryPage({ facts, collections, csrf, selector, now, result })
   const list = collections.map(collection => {
     const items = rows.filter(row => row.collection_id === collection).map(row =>
       `<li><a class="item" href="/review/library?fact=${esc(row.selector)}"${row === selected ? ' aria-current="page"' : ''}>
-<span class="id">${esc(row.id)}</span><span class="row">${row.status} · v${esc(row.version)}</span></a></li>`).join('');
+<span class="id">${esc(row.id)}</span><span class="row">${row.status} · v${esc(row.version)}</span><span class="sr"> · ${esc(collection)}</span></a></li>`).join('');
     return `<section><h2 class="group row">${icon('folder')}${esc(collection)}</h2>
 ${items ? `<ul>${items}</ul>` : `<p class="small">${more ? 'No facts shown.' : 'No stored facts.'}</p>`}
 <a class="btn" href="/review/export?collection=${encodeURIComponent(collection)}">Export ${esc(collection)} (JSON)</a></section>`;
@@ -311,17 +326,6 @@ ${fact.last_put ? `<p class="box copy">${esc(JSON.parse(fact.last_put).content)}
 <button class="btn danger">Yes, permanently delete</button></form></div></section>`, 'Library', csrf);
 }
 
-/** One form per collection: the approvable pending proposals shown above, each bound to its digest. */
-function approveAll(pending, csrf, limit) {
-  const byCollection = new Map();
-  for (const row of pending.filter(r => r.operation === 'put' && !r.blocked)) byCollection.set(row.collection_id, [...(byCollection.get(row.collection_id) ?? []), row]);
-  return [...byCollection].filter(([, list]) => list.length > 1).map(([collection, list]) => {
-    const items = list.slice(0, limit);
-    return `<form method="post" action="/review/approve-all">${hidden({ csrf, collection })}${items.map(r => `<input type="hidden" name="item" value="${esc(`${r.id}:${r.digest}`)}">`).join('')}
-<button>Approve and save all ${items.length} pending proposals for ${esc(collection)} shown above</button></form>`;
-  }).join('');
-}
-
 function resultNotice({ done, deleted, unsaved, skipped, discarded, purged } = {}) {
   const notices = [];
   if (done) notices.push(`Saved ${done} fact${done === 1 ? '' : 's'}.`);
@@ -334,22 +338,48 @@ function resultNotice({ done, deleted, unsaved, skipped, discarded, purged } = {
   return notices.length ? `<p class="notice" role="status">${notices.join(' ')}</p>` : '';
 }
 
-export function reviewPage({ rows, more, csrf, collections, batchLimit = 25, result, focus = null }) {
-  const pending = rows.filter(r => r.status === 'pending'), approved = rows.filter(r => r.status === 'approved');
+function queueItem(row, selected, position) {
+  const submitted = time(row.created_at_ms);
+  return `<li><a class="item" href="/review?item=${esc(row.id)}"${row === selected ? ' aria-current="page"' : ''}>
+<span class="sr">Proposal ${position} · </span><span class="id">${esc(row.fact_id)}</span><span class="row">${label(operation(row))} · ${esc(row.collection_id)}
+<time datetime="${submitted}">${submitted.slice(5, 10)} ${submitted.slice(11, 16)} UTC</time></span>
+${row.blocked ? '<strong class="danger">Blocked</strong> ' : ''}${row.explicit_conflicts?.length ? '<strong class="accent">Conflict</strong>' : ''}
+${row.status === 'approved' ? `<small>${row.approval_live ? 'Live approval' : 'Approval expired'}</small>` : ''}</a></li>`;
+}
+
+export function reviewPage({ rows, more, csrf, collections, result, focus, item }) {
   if (focus) {
-    const body = rows.length ? rows.map(r => card(r, csrf)).join('')
-      : `<p>${focus.saved ? 'This proposal has already been saved.' : 'This proposal is no longer available: it was rejected or expired.'}</p>`;
-    return doc('Proposal', `<h1>Proposal</h1>${body}<p><a href="/review">All proposals and stored memory</a></p>`);
+    const message = focus.saved ? 'This proposal has already been saved.' : 'This proposal is no longer available. It was rejected or expired.';
+    return doc('Proposal', `<section class="batch" id="content" tabindex="-1"><h1>Proposal</h1>
+<a class="back" href="/review">Back to Inbox</a>${rows.length ? card(rows[0], csrf) : `<p>${message}</p>`}</section>`, 'Inbox', csrf);
   }
-  const section = (title, list, empty) => `<h2>${esc(title)} (${list.length})</h2>${list.length ? list.map(r => card(r, csrf)).join('') : `<p>${esc(empty)}</p>`}`;
-  return doc('Proposals to review', `<h1 id="content">Proposals to review</h1><a href="/review/library">Library</a>
-<p>Collections: ${esc(collections.join(', '))}. You approve an exact command: a client change requires new approval.</p>
-${resultNotice(result)}
-<form method="post" action="/review/logout">${hidden({ csrf })}<button>Sign out</button></form>
-${section('Pending', pending, 'No pending proposals.')}
-${pending.some(r => r.operation === 'delete') ? '<p>Deletions require individual approval.</p>' : ''}
-${approveAll(pending, csrf, batchLimit)}
-${approved.length ? `<section id="unsaved">${section('Approved but not saved', approved, '')}</section>` : ''}
-${more ? '<p>Only the oldest proposals are shown; the others will appear later.</p>' : ''}
-`);
+  const pending = rows.filter(r => r.status === 'pending'), approved = rows.filter(r => r.status === 'approved');
+  const selected = rows.find(row => row.id === item) ?? pending[0] ?? approved[0];
+  const count = `${pending.length} pending proposal${pending.length === 1 ? '' : 's'}${more ? ' shown' : ''}`;
+  const queue = group => `<ol>${group.map((row, i) => queueItem(row, selected, i + 1)).join('')}</ol>`;
+  const batches = collections.map(collection => {
+    const size = pending.filter(row => row.collection_id === collection && approvablePut(row)).length;
+    return size < 2 ? '' : `<a class="btn" href="/review/batch?collection=${encodeURIComponent(collection)}">Review batch · ${esc(collection)} (${size})</a>`;
+  }).join('');
+  const list = `${pending.length ? queue(pending) : '<p>No pending proposals.</p>'}${batches}
+${approved.length ? `<section id="unsaved"><h2 class="section">Approved but not saved (${approved.length}${more ? ' shown' : ''})</h2>${queue(approved)}</section>` : ''}`;
+  const reader = selected ? card(selected, csrf) : '<h2>Inbox is empty</h2><p>There are no proposals waiting for review. <a href="/review/library">Open Library</a></p>';
+  return workspace('Inbox', count + (approved.length ? ` · ${approved.length} unsaved${more ? ' shown' : ''}` : ''), list, reader, csrf, result,
+    more ? '<p class="warn">Only the oldest 60 proposals are shown. Others will appear as you clear the queue.</p>' : '');
+}
+
+export function batchPage({ rows, collection, csrf, more }) {
+  const group = rows.filter(row => row.collection_id === collection && row.status === 'pending');
+  const items = group.filter(approvablePut);
+  const duplicate = new Set(items.map(row => row.fact_id)).size < items.length;
+  const controls = items.map(row => hidden({ item: `${row.id}:${row.digest}` })).join('');
+  return doc('Batch review', `<section class="batch" id="content" tabindex="-1"><a class="back" href="/review">Back to Inbox</a>
+<h1>Batch review · ${esc(collection)}</h1>
+<p>${items.length} eligible proposals${more ? ' from the oldest 60 shown' : ''}. Blocked items are excluded.</p>
+<p class="small">Deletions require individual approval and are excluded from this batch.</p>
+${duplicate ? '<p class="warn">Multiple proposals target the same fact. Only the oldest can be saved. The others will remain approved but not saved.</p>' : ''}
+${items.length ? `<ol>${items.map(row => `<li>${card(row, csrf, true)}</li>`).join('')}</ol>
+<form method="post" action="/review/approve-all">${hidden({ csrf, collection })}${controls}
+<div class="actions"><button class="btn primary">Approve and save all ${items.length} pending proposals for ${esc(collection)}</button></div></form>` : '<p>Nothing to approve.</p>'}
+</section>`, 'Inbox');
 }

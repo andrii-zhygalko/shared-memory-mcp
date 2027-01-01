@@ -105,11 +105,15 @@ test('real workerd: writer proposes over MCP, owner approves the exact digest in
   assert.equal(callback.status, 200, callback.body); assert.equal(callback.githubFetches, 2);
   assert.ok(callback.cookies.some(c => /^__Host-memory-review=[A-Za-z0-9_-]{43}; Max-Age=43200; Path=\/; Secure; HttpOnly; SameSite=Strict$/.test(c)));
   const review = await browser.go('/review');
-  for (const text of ['shared / preference: new fact', 'from v0 to v1; current: none', t.preference, 'fictional-review-workerd', 'connection:conn-writer', p.digest]) assert.ok(review.body.includes(text), text);
+  for (const text of ['New</span> · ', 'shared · from v0 to v1 · current: none', '<h2 class="id title">preference</h2>', t.preference, 'fictional-review-workerd', 'connection:conn-writer', p.digest]) assert.ok(review.body.includes(text), text);
   const [form] = approveForms(review.body);
   assert.equal(form.expected_digest, p.digest);
   assert.equal((await browser.go('/review/approve', { method: 'POST', form: { ...form, expected_digest: '0'.repeat(64) } })).status, 409);
   assert.equal((await browser.go('/review/approve', { method: 'POST', form })).status, 303);
+  const library = await browser.go('/review/library');
+  assert.equal(library.status, 200);
+  assert.match(library.body, /<strong>Current<\/strong>/);
+  assert.ok(library.body.includes(t.preference));
   const [approval] = await send({ action: 'approvals' });
   assert.equal(approval.digest, p.digest); assert.equal(approval.approved_by, 'github-12345:review'); assert.ok(approval.consumed_at_ms > 0); // approving saves
   const saved = await data(tool('put_fact', { collection: 'shared', proposal_id: p.proposal_id }));
@@ -147,7 +151,7 @@ test('real workerd: review warns about an explicit conflict before approval; con
   const pAlpha = await data(tool('propose_fact', alphaCommand));
   const { browser } = await login();
   const alphaPage = await browser.go('/review');
-  assert.ok(alphaPage.body.includes('shared / alpha: new fact'));
+  assert.match(alphaPage.body, /New<\/span>[\s\S]*shared · from v0 to v1[\s\S]*<h2 class="id title">alpha<\/h2>/);
   const [alphaForm] = approveForms(alphaPage.body);
   assert.equal((await browser.go('/review/approve', { method: 'POST', form: alphaForm })).status, 303);
   assert.equal((await data(tool('get_fact', { collection: 'shared', id: 'alpha' }, 'synthetic-reader'))).status, 'current');

@@ -152,7 +152,7 @@ test('owner sees collection, version, content, source, validity and digest; mark
   await proposeFact(db, { owner_id: 'github-12345', subject: 'private-writer', scopes: ['memory:write'], collections: ['private'] }, { ...put('private', t.corrected), collection: 'private' });
   const r = await (await signedIn()).go('/review');
   assert.equal(r.status, 200); assert.equal(r.headers.get('content-security-policy'), `default-src 'none'; style-src '${STYLE_HASH}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`);
-  for (const text of ['shared / preference: new fact', 'from v0 to v1; current: none', t.preference, 'connection:conn-writer', 'Valid from</dt><dd>2020-01-01T00:00:00.000Z', 'Valid until</dt><dd>2030-01-01T00:00:00.000Z', p.digest, '&#60;img src=x onerror=alert(1)&#62;'])
+  for (const text of ['New</span> · ', 'shared · from v0 to v1 · current: none', '<h2 class="id title">preference</h2>', t.preference, 'connection:conn-writer', 'Valid from</dt><dd>2020-01-01 00:00:00 UTC', 'Valid until</dt><dd>2030-01-01 00:00:00 UTC', p.digest, '&#60;img src=x onerror=alert(1)&#62;'])
     assert.ok(r.body.includes(text), text);
   assert.doesNotMatch(r.body, /<img|<script/); assert.ok(!r.body.includes(t.stale)); assert.ok(!r.body.includes(t.corrected));
   const forms = approveForms(r.body);
@@ -200,25 +200,27 @@ test('end to end: writer proposes, owner approves in the browser, writer commits
   assert.equal((await searchFacts(db, reader, { collection: 'shared', query: 'Aurora mattino', mode: 'lexical' }, offline)).candidates[0].id, 'preference');
   await assert.rejects(proposeFact(db, reader, put('reader-attempt', t.stale, 1)), error('FORBIDDEN'));
   const after = (await browser.go('/review')).body;
-  assert.match(after, /Pending \(0\)/); assert.doesNotMatch(after, /Approved but not saved/);
+  assert.match(after, /0 pending proposals/); assert.doesNotMatch(after, /Approved but not saved/);
 });
 
 test('stale versions and deleted IDs are shown as not approvable and refused on POST', async () => {
   const browser = await signedIn(), approveAll = async () => { for (const form of approveForms((await browser.go('/review')).body)) assert.equal((await browser.go('/review/approve', { method: 'POST', form })).status, 303); };
   const first = await proposeFact(db, writer, put()); await approveAll(); await commitProposal(db, writer, { collection: 'shared', proposal_id: first.proposal_id }, 'put');
   const a = await proposeFact(db, writer, put('edit-a', t.corrected, 1)), b = await proposeFact(db, writer, put('edit-b', t.stale, 1));
-  const before = approveForms((await browser.go('/review')).body), formB = before.find(f => f.proposal_id === b.proposal_id);
+  const before = (await Promise.all([a, b].map(async p => approveForms((await browser.go('/review?item=' + p.proposal_id)).body)))).flat(), formB = before.find(f => f.proposal_id === b.proposal_id);
   assert.equal(before.length, 2);
   assert.equal((await browser.go('/review/approve', { method: 'POST', form: before.find(f => f.proposal_id === a.proposal_id) })).status, 303);
   await commitProposal(db, writer, { collection: 'shared', proposal_id: a.proposal_id }, 'put');
   const page = (await browser.go('/review')).body;
   assert.match(page, /starts from version 1, but the current version is 2/); assert.equal(approveForms(page).length, 0);
-  assert.ok(page.includes(`Current content (v2)</h4><pre>${t.corrected}`));
+  assert.ok(page.replace(/<\/?del>/g, '').includes(`Current content (v2)</h3><p class="copy">${t.corrected}`));
   assert.equal((await browser.go('/review/approve', { method: 'POST', form: formB })).status, 409);
   assert.equal(db.raw.prepare('SELECT COUNT(*) n FROM memory_approvals WHERE proposal_id=?').get(b.proposal_id).n, 0);
   const del = await proposeFact(db, writer, { collection: 'shared', request_id: 'delete-1', fact_id: 'preference', operation: 'delete', expected_version: 2 });
-  assert.match((await browser.go('/review')).body, /logical deletion[\s\S]*Content to be hidden \(v2\)/);
-  await approveAll(); await commitProposal(db, writer, { collection: 'shared', proposal_id: del.proposal_id }, 'delete');
+  assert.match((await browser.go('/review?item=' + del.proposal_id)).body, /Logical deletion[\s\S]*Content to be hidden \(v2\)/);
+  const [deleteForm] = approveForms((await browser.go('/review?item=' + del.proposal_id)).body);
+  assert.equal((await browser.go('/review/approve', { method: 'POST', form: deleteForm })).status, 303);
+  await commitProposal(db, writer, { collection: 'shared', proposal_id: del.proposal_id }, 'delete');
   await proposeFact(db, writer, put('reuse', t.stale, 3));
   assert.match((await browser.go('/review')).body, /this ID was deleted/);
 });
@@ -278,7 +280,7 @@ test('the owner can reject a proposal from the page; its text disappears at once
   assert.equal((await browser.go('/review/discard', { method: 'POST', form })).status, 303);
   assert.ok(!allText().includes(t.preference)); assert.equal(count('memory_proposals'), 0);
   assert.equal((await browser.go('/review/discard', { method: 'POST', form })).status, 409);
-  assert.match((await browser.go('/review')).body, /Pending \(0\)/);
+  assert.match((await browser.go('/review')).body, /0 pending proposals/);
 });
 
 test('definitive purge takes two steps: the first only shows what will be destroyed', async () => {
@@ -327,7 +329,7 @@ test('approve all: exactly the approvable proposals shown, each bound to its dig
   const a = await proposeFact(db, writer, put('all-a', t.preference, 0, { fact_id: 'doc.s01' }));
   const b = await proposeFact(db, writer, put('all-b', t.corrected, 0, { fact_id: 'doc.s02' }));
   const c = await proposeFact(db, writer, put('all-c', t.stale, 0, { fact_id: 'doc.s03' }));
-  const page = (await browser.go('/review')).body, [form] = formsFor(page, '/review/approve-all');
+  const page = (await browser.go('/review/batch?collection=shared')).body, [form] = formsFor(page, '/review/approve-all');
   assert.match(page, /Approve and save all 3 pending proposals for shared/);
   const items = [...page.matchAll(/name="item" value="([^"]+)"/g)].map(m => m[1]);
   assert.deepEqual(items.sort(), [a, b, c].map(p => `${p.proposal_id}:${p.digest}`).sort());
@@ -356,8 +358,8 @@ test('approve all writes in a few statements within D1 limits; a second proposal
   const browser = await signedIn(), ids = [];
   for (let i = 0; i < 45; i++) ids.push(await proposeFact(db, writer, put(`bulk-${i}`, t.preference, 0, { fact_id: `bulk.s${String(i).padStart(2, '0')}` })));
   const twin = await proposeFact(db, writer, put('bulk-twin', t.corrected, 0, { fact_id: 'bulk.s00' }));
-  const [form] = formsFor((await browser.go('/review')).body, '/review/approve-all');
-  const items = [...(await browser.go('/review')).body.matchAll(/name="item" value="([^"]+)"/g)].map(m => m[1]);
+  const [form] = formsFor((await browser.go('/review/batch?collection=shared')).body, '/review/approve-all');
+  const items = [...(await browser.go('/review/batch?collection=shared')).body.matchAll(/name="item" value="([^"]+)"/g)].map(m => m[1]);
   assert.equal(items.length, 46);
   // Count statements and bound parameters while the batch runs (D1 Free: 100 parameters per query).
   let statements = 0, maxParams = 0; const prepare = db.prepare.bind(db);
@@ -368,7 +370,7 @@ test('approve all writes in a few statements within D1 limits; a second proposal
   assert.ok(maxParams <= 100, `max bound parameters ${maxParams}`); assert.ok(statements <= 20, `statements ${statements}`);
   assert.equal(count('memory_facts'), 45);
   assert.equal(db.raw.prepare('SELECT status FROM memory_proposals WHERE id=?').get(twin.proposal_id).status, 'approved');
-  assert.match((await browser.go('/review')).body, /Approved but not saved \(1\)[\s\S]*Reject and delete/);
+  assert.match((await browser.go('/review')).body, /Approved but not saved \(1\)[\s\S]*Discard proposal/);
 });
 
 test('a proposal link opens just that proposal, survives the GitHub sign-in, and reports when it is saved', async () => {
@@ -382,7 +384,7 @@ test('a proposal link opens just that proposal, survives the GitHub sign-in, and
   assert.match(signed.body, new RegExp(`href="/review\\?p=${p.proposal_id}"`)); assert.ok(signed.cookies.some(c => /^__Host-memory-review-next=; Max-Age=0/.test(c)));
   const focused = await browser.go(`/review?p=${p.proposal_id}`);
   assert.match(focused.body, new RegExp(`id="p-${p.proposal_id}"`)); assert.equal(approveForms(focused.body).length, 1);
-  assert.doesNotMatch(focused.body, /Stored memory/);
+  assert.doesNotMatch(focused.body, /Stored memory|id="queue"|action="\/review\/purge"/);
   assert.equal((await browser.go('/review/approve', { method: 'POST', form: approveForms(focused.body)[0] })).status, 303);
   assert.match((await browser.go(`/review?p=${p.proposal_id}`)).body, /already been saved/);
   assert.equal((await browser.go('/review/login', { method: 'POST', form: { p: 'not-a-uuid' } })).cookies.some(c => c.startsWith('__Host-memory-review-next=not')), false);
@@ -393,7 +395,7 @@ test('review authority ends after 12 hours even if an older session row expires 
   const browser = await signedIn();
   now += 16 * 60000; assert.equal(approveForms((await browser.go('/review')).body).length, 1);
   db.raw.prepare('UPDATE memory_review_sessions SET expires_at_ms=created_at_ms+?').run(30 * 86400000);
-  now += 11 * 3600000; assert.match((await browser.go('/review')).body, /Proposals to review/);
+  now += 11 * 3600000; assert.match((await browser.go('/review')).body, /<h1>Inbox/);
   now += 3600000; assert.match((await browser.go('/review')).body, /Sign in with GitHub/);
 });
 
@@ -415,7 +417,7 @@ test('batch review omits deletions and a mixed submission fails before any appro
   const del = await proposeFact(db, writer, { collection: 'shared', request_id: 'hide', fact_id: 'preference', operation: 'delete', expected_version: 1 });
   const a = await proposeFact(db, writer, put('first', t.corrected, 0, { fact_id: 'first' }));
   const b = await proposeFact(db, writer, put('second', t.stale, 0, { fact_id: 'second' }));
-  const page = (await browser.go('/review')).body;
+  const page = (await browser.go('/review/batch?collection=shared')).body;
   assert.match(page, /Deletions require individual approval/);
   const [form] = formsFor(page, '/review/approve-all');
   assert.deepEqual([...page.matchAll(/name="item" value="([^"]+)"/g)].map(m => m[1]).sort(),
@@ -519,4 +521,108 @@ test('Library labels its 400-row window without showing the sentinel', () => {
   assert.doesNotMatch(render(), /memory-400/);
   facts.pop();
   assert.doesNotMatch(render(), /More exist/);
+});
+
+test('Inbox compares the selected update only, including metadata and evidence omitted from the new command', async () => {
+  const browser = await signedIn();
+  const expires_at = '2035-02-01T00:00:00Z';
+  await seed(put('original', 'ship on Tuesday', 0, { expires_at }));
+  const change = (key, extra) => proposeFact(db, writer, put(key, 'ship on Tuesday', 1, { expires_at, ...extra }));
+  const source = await change('source', { source: 'new <guide>' });
+  const expiry = await change('expiry', { expires_at: null });
+  const text = await proposeFact(db, writer, put('text', 'ship on <img>', 1));
+  const open = async p => (await browser.go('/review?item=' + p.proposal_id)).body;
+  const first = await open(source);
+  assert.match(first, /Content unchanged/);
+  assert.match(first, /new &#60;guide&#62;<span class="meta-old">Was fictional-review-test/);
+  assert.doesNotMatch(first, /<ins>|<del>|<guide>|<img>/);
+  assert.match(await open(expiry), /Content unchanged[\s\S]*No expiry<span class="meta-old">Was 2035-02-01 00:00:00 UTC/);
+  const selected = await open(text);
+  assert.match(selected, /<del>Tuesday<\/del>/);
+  assert.match(selected, /<ins>&#60;img&#62;<\/ins>/);
+  assert.doesNotMatch(selected, /<img>/);
+  assert.equal(approveForms(selected).length, 1);
+  const batch = (await browser.go('/review/batch?collection=shared')).body;
+  assert.doesNotMatch(batch, /<del>|<ins>|<img>/);
+  assert.match(batch, /Was fictional-review-test/);
+  assert.match(batch, /Was 2035-02-01/);
+  assert.match(batch, /Only the oldest can be saved/);
+  assert.equal((batch.match(/<form /g) ?? []).length, 1);
+  for (const p of [text, expiry, source]) assert.ok(batch.includes(p.digest));
+
+  await seed(put('evidence', 'same', 0, { fact_id: 'doc', links: [{ type: 'depends_on', target_id: 'preference' }],
+    witnesses: [{ kind: 'file_exists', path: 'doc.md' }] }));
+  const update = await proposeFact(db, writer, put('clear', 'same', 1, { fact_id: 'doc',
+    valid_from: '2021-01-01', observed_at: '2021-02-01' }));
+  const visible = (await open(update)).split('<details>')[0];
+  assert.match(visible, /Links changed[\s\S]*depends_on[\s\S]*None/);
+  assert.match(visible, /Witnesses changed[\s\S]*doc.md[\s\S]*None/);
+  assert.match(visible, /2021-01-01[\s\S]*Was 2020-01-01/);
+  assert.match(visible, /2021-02-01[\s\S]*Was 2020-01-01/);
+});
+
+test('scoped GET views never write, retain headers and safely handle foreign or malformed selections', async () => {
+  const p = await proposeFact(db, writer, put());
+  const foreign = await proposeFact(db, { ...writer, collections: ['private'] }, put('other', 'SECRET-FIXTURE', 0, { collection: 'private' }));
+  const paths = ['/review', '/review?item=bad', '/review?item=' + foreign.proposal_id,
+    '/review?p=' + foreign.proposal_id, '/review?p=' + p.proposal_id, '/review?item=' + p.proposal_id,
+    '/review/library', '/review/library?fact=bad', '/review/batch?collection=private', '/review/batch?collection=shared'];
+  const anon = new Browser(), browser = await signedIn(), before = allText();
+  for (const path of paths) {
+    const signedOut = await anon.go(path);
+    assert.match(signedOut.body, /Sign in with GitHub/);
+    assert.ok(!signedOut.body.includes(t.preference));
+    const r = await browser.go(path);
+    assert.equal(r.status, 200);
+    assert.ok(!r.body.includes(foreign.digest) && !r.body.includes('SECRET-FIXTURE'));
+    if (path.includes('item=')) assert.equal(approveForms(r.body)[0].proposal_id, p.proposal_id);
+    if (path.includes('library')) assert.ok(!r.body.includes(p.digest));
+    if (path.endsWith('?p=' + foreign.proposal_id)) assert.equal(approveForms(r.body).length, 0);
+    for (const [key, value] of Object.entries({ 'cache-control': 'no-store', 'referrer-policy': 'same-origin',
+      'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'cross-origin-opener-policy': 'same-origin',
+      'content-security-policy': `default-src 'none'; style-src '${STYLE_HASH}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'` })) {
+      assert.equal(r.headers.get(key), value);
+    }
+    assert.equal(r.body.split('<style>').length, 2);
+    assert.ok(r.body.includes(`<style>${STYLE}</style>`));
+    assert.doesNotMatch(r.body, /<script| style=/);
+  }
+  assert.equal(allText(), before);
+});
+
+test('batch saves new and updated facts, skips a stale update and discloses an incoming conflict', async () => {
+  const browser = await signedIn();
+  await stored(browser);
+  await seed(put('anchor', 'anchor', 0, { fact_id: 'anchor', links: [{ type: 'contradicts', target_id: 'preference' }] }));
+  await proposeFact(db, writer, put('new', 'new', 0, { fact_id: 'added' }));
+  await proposeFact(db, writer, put('update', 'updated', 1));
+  await proposeFact(db, writer, put('race', 'race', 1, { fact_id: 'anchor' }));
+  const page = (await browser.go('/review/batch?collection=shared')).body;
+  assert.match(page, /contradicts incoming anchor \(v1\)/);
+  assert.match(page, /Current content \(v1\)/);
+  const [form] = formsFor(page, '/review/approve-all');
+  const body = new URLSearchParams([['csrf', form.csrf], ['collection', 'shared']]);
+  for (const m of page.matchAll(/name="item" value="([^"]+)"/g)) body.append('item', m[1]);
+  await seed(put('intervening', 'intervening', 1, { fact_id: 'anchor' }));
+  const result = await browser.go('/review/approve-all', { method: 'POST', body: body.toString() });
+  assert.equal(result.headers.get('location'), '/review?done=2&skipped=1');
+  for (const [id, content] of [['added', 'new'], ['preference', 'updated'], ['anchor', 'intervening']]) {
+    assert.equal((await getFact(db, reader, { collection: 'shared', id })).content, content);
+  }
+});
+
+test('the 61st row is a sentinel and cannot be submitted as a shown batch item', async () => {
+  const browser = await signedIn();
+  for (let i = 0; i < 61; i++) await proposeFact(db, writer, put('many-' + i, 'test', 0, { fact_id: 'many-' + i }));
+  const last = db.raw.prepare('SELECT * FROM memory_proposals ORDER BY created_at_ms DESC,id DESC LIMIT 1').get();
+  const inbox = (await browser.go('/review')).body;
+  assert.match(inbox, /60 pending proposals shown/);
+  assert.match(inbox, /Review batch · shared \(60\)/);
+  const batch = (await browser.go('/review/batch?collection=shared')).body;
+  assert.equal([...batch.matchAll(/name="item"/g)].length, 60);
+  assert.ok(!batch.includes(last.digest));
+  const [form] = formsFor(batch, '/review/approve-all');
+  const result = await browser.go('/review/approve-all', { method: 'POST', form: { ...form, item: last.id + ':' + last.digest } });
+  assert.equal(result.headers.get('location'), '/review?skipped=1');
+  assert.equal(count('memory_approvals'), 0);
 });
