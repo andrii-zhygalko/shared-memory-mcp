@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { LocalD1 } from '../testkit.mjs';
 import { installReviewSchema } from '../../../src/memory/review/schema.mjs';
+import { compareWords } from '../../../src/memory/review/compare.mjs';
 import { STYLE, STYLE_HASH } from '../../../src/memory/review/page.mjs';
 import { createHash } from 'node:crypto';
 import { createReviewApp, DAILY_LOGINS, LOGIN_TTL_MS, SESSION_TTL_MS } from '../../../src/memory/review/app.mjs';
@@ -448,4 +449,18 @@ test('full collection reports a live unwritten approval, then expiry, without cl
   now = db.raw.prepare('SELECT expires_at_ms FROM memory_approvals WHERE consumed_at_ms IS NULL').get().expires_at_ms;
   assert.match((await browser.go('/review')).body, /Approval expired/);
   assert.doesNotMatch((await browser.go('/review?done=61&deleted=-1&skipped=2&skipped=3&purged=0')).body, /role="status"/);
+});
+
+test('comparison trims common ends before the 400-token limit and preserves whitespace and markup as data', () => {
+  const edge = 'same '.repeat(450), middle = 'word '.repeat(199).trimEnd();
+  const a = edge + 'old ' + middle + ' ' + edge;
+  const b = edge + 'new ' + middle + '\n' + edge;
+  const diff = compareWords(a, b);
+  assert.equal(diff.before.map(x => x.text).join(''), a);
+  assert.equal(diff.after.map(x => x.text).join(''), b);
+  assert.equal(compareWords(a + 'one', b + 'two'), null);
+  assert.equal(compareWords('no common words', 'very different text'), null);
+  const hostile = compareWords('keep  <script>', 'keep\n<img>');
+  assert.equal(hostile.before.at(-1).text, '  <script>');
+  assert.equal(hostile.after.at(-1).text, '\n<img>');
 });
