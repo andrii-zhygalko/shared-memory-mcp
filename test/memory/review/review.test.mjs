@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { createReviewApp, DAILY_LOGINS, LOGIN_TTL_MS, SESSION_TTL_MS } from '../../../src/memory/review/app.mjs';
 import { reviewConfig, clientPrincipal, reviewerPrincipal } from '../../../src/memory/review/identity.mjs';
 import { challenge } from '../../../src/platform/github.mjs';
-import { proposeFact, approveProposal, commitProposal, getFact, listFacts, MemoryError } from '../../../src/memory/ledger.mjs';
+import { proposeFact, approveProposal, commitProposal, getFact, listFacts, setCollectionCapacity, MemoryError } from '../../../src/memory/ledger.mjs';
 import { searchFacts } from '../../../src/memory/indexer.mjs';
 
 const t = JSON.parse(readFileSync(new URL('../../../fixtures/memory-sharing/second-brain.json', import.meta.url))).texts;
@@ -336,7 +336,9 @@ test('approve all: exactly the approvable proposals shown, each bound to its dig
   assert.equal((await browser.go('/review/approve-all', { method: 'POST', body: body([items[0], items[0]]) })).status, 400);
   // A forged digest and an unknown proposal are skipped; the rest are approved with their own digests.
   const forged = [`${a.proposal_id}:${'0'.repeat(64)}`, `${b.proposal_id}:${b.digest}`, `00000000-0000-0000-0000-000000000000:${c.digest}`];
-  assert.equal((await browser.go('/review/approve-all', { method: 'POST', body: body(forged) })).status, 303);
+  const partial = await browser.go('/review/approve-all', { method: 'POST', body: body(forged) });
+  assert.equal(partial.status, 303);
+  assert.equal(partial.headers.get('location'), '/review?done=1&skipped=2');
   assert.deepEqual(db.raw.prepare('SELECT proposal_id,digest FROM memory_approvals').all().map(r => [r.proposal_id, r.digest]), [[b.proposal_id, b.digest]]);
   assert.equal((await browser.go('/review/approve-all', { method: 'POST', body: body(items) })).status, 303);
   assert.equal(count('memory_approvals'), 3);
@@ -361,7 +363,7 @@ test('approve all writes in a few statements within D1 limits; a second proposal
   db.prepare = sql => { statements++; const st = prepare(sql), bind = st.bind; st.bind = (...v) => { maxParams = Math.max(maxParams, v.length); return bind(...v); }; return st; };
   const r = await browser.go('/review/approve-all', { method: 'POST', body: new URLSearchParams([['csrf', form.csrf], ['collection', 'shared'], ...items.map(i => ['item', i])]).toString() });
   db.prepare = prepare;
-  assert.equal(r.status, 303); assert.equal(r.headers.get('location'), '/review?done=45');
+  assert.equal(r.status, 303); assert.equal(r.headers.get('location'), '/review?done=45&unsaved=1');
   assert.ok(maxParams <= 100, `max bound parameters ${maxParams}`); assert.ok(statements <= 20, `statements ${statements}`);
   assert.equal(count('memory_facts'), 45);
   assert.equal(db.raw.prepare('SELECT status FROM memory_proposals WHERE id=?').get(twin.proposal_id).status, 'approved');
@@ -425,5 +427,25 @@ test('batch review omits deletions and a mixed submission fails before any appro
   const [individual] = approveForms((await browser.go('/review?p=' + del.proposal_id)).body);
   const result = await browser.go('/review/approve', { method: 'POST', form: individual });
   assert.equal(result.status, 303);
+  assert.equal(result.headers.get('location'), '/review?deleted=1');
+  assert.match((await browser.go('/review?deleted=1')).body, /Deleted 1 fact\./);
   assert.equal(db.raw.prepare('SELECT deleted FROM memory_facts WHERE id=?').get('preference').deleted, 1);
+});
+
+test('full collection reports a live unwritten approval, then expiry, without claiming a save', async () => {
+  const browser = await signedIn();
+  await stored(browser);
+  await setCollectionCapacity(db, reviewerPrincipal(config, '12345'), { collection: 'shared', capacity: 1 });
+  await proposeFact(db, writer, put('overflow', t.preference, 0, { fact_id: 'other' }));
+  const [form] = approveForms((await browser.go('/review')).body);
+  const response = await browser.go('/review/approve', { method: 'POST', form });
+  assert.equal(response.headers.get('location'), '/review?unsaved=1');
+  const html = (await browser.go('/review?unsaved=1')).body;
+  assert.match(html, /Nothing was saved\.[\s\S]*Approved but not saved: 1/);
+  assert.match(html, /until /);
+  assert.equal(approveForms(html).length, 0);
+  assert.equal(count('memory_facts'), 1);
+  now = db.raw.prepare('SELECT expires_at_ms FROM memory_approvals WHERE consumed_at_ms IS NULL').get().expires_at_ms;
+  assert.match((await browser.go('/review')).body, /Approval expired/);
+  assert.doesNotMatch((await browser.go('/review?done=61&deleted=-1&skipped=2&skipped=3&purged=0')).body, /role="status"/);
 });

@@ -112,7 +112,19 @@ function approveAll(pending, csrf, limit) {
   }).join('');
 }
 
-export function reviewPage({ rows, more, csrf, collections, facts = [], batchLimit = 25, done = null, focus = null }) {
+function resultNotice({ done, deleted, unsaved, skipped, discarded, purged } = {}) {
+  const notices = [];
+  if (done) notices.push(`Saved ${done} fact${done === 1 ? '' : 's'}.`);
+  if (deleted) notices.push(`Deleted ${deleted} fact${deleted === 1 ? '' : 's'}.`);
+  if (!done && !deleted && (unsaved || skipped)) notices.push('Nothing was saved.');
+  if (unsaved) notices.push(`<a href="/review#unsaved">Approved but not saved: ${unsaved}</a>.`);
+  if (skipped) notices.push(`Skipped ${skipped} because the proposal changed, expired or was no longer available.`);
+  if (discarded === 1) notices.push('Proposal discarded.');
+  if (purged === 1) notices.push('Fact permanently deleted.');
+  return notices.length ? `<p class="notice" role="status">${notices.join(' ')}</p>` : '';
+}
+
+export function reviewPage({ rows, more, csrf, collections, facts = [], batchLimit = 25, result, focus = null }) {
   const pending = rows.filter(r => r.status === 'pending'), approved = rows.filter(r => r.status === 'approved');
   if (focus) {
     const body = rows.length ? rows.map(r => card(r, csrf)).join('')
@@ -122,12 +134,12 @@ export function reviewPage({ rows, more, csrf, collections, facts = [], batchLim
   const section = (title, list, empty) => `<h2>${esc(title)} (${list.length})</h2>${list.length ? list.map(r => card(r, csrf)).join('') : `<p>${esc(empty)}</p>`}`;
   return doc('Proposals to review', `<h1>Proposals to review</h1>
 <p>Collections: ${esc(collections.join(', '))}. You approve an exact command: a client change requires new approval.</p>
-${done === null ? '' : `<p><strong>${done === 1 ? 'Saved 1 fact.' : `Saved ${esc(done)} facts.`}</strong></p>`}
+${resultNotice(result)}
 <form method="post" action="/review/logout">${hidden({ csrf })}<button>Sign out</button></form>
 ${section('Pending', pending, 'No pending proposals.')}
 ${pending.some(r => r.operation === 'delete') ? '<p>Deletions require individual approval.</p>' : ''}
 ${approveAll(pending, csrf, batchLimit)}
-${approved.length ? section('Approved but not saved', approved, '') : ''}
+${approved.length ? `<section id="unsaved">${section('Approved but not saved', approved, '')}</section>` : ''}
 ${more ? '<p>Only the oldest proposals are shown; the others will appear later.</p>' : ''}
 <h2>Stored memory (${facts.length})</h2>
 <p>${collections.map(c => `<a href="/review/export?collection=${encodeURIComponent(c)}">Export ${esc(c)} (JSON)</a>`).join(' · ')}</p>
