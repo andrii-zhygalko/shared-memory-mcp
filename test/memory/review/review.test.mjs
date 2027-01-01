@@ -626,3 +626,39 @@ test('the 61st row is a sentinel and cannot be submitted as a shown batch item',
   assert.equal(result.headers.get('location'), '/review?skipped=1');
   assert.equal(count('memory_approvals'), 0);
 });
+
+test('times are shown to the second, except when a change is smaller than that; the exact command keeps full precision', async () => {
+  const from = '2020-03-09T16:34:38.795Z', until = '2099-01-05T16:34:38.795Z', later = '2099-01-05T16:34:38.900Z';
+  const first = await proposeFact(db, writer, put('times-1', t.preference, 0, { observed_at: from, valid_from: from, expires_at: until }));
+  const browser = await signedIn(), page = (await browser.go('/review')).body;
+  assert.match(page, /Submitted \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC</);
+  assert.match(page, /Review by<\/dt><dd>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC</);
+  for (const text of ['Valid from</dt><dd>2020-03-09 16:34:38 UTC', 'Valid until</dt><dd>2099-01-05 16:34:38 UTC', first.digest])
+    assert.ok(page.includes(text), text);
+  const [summary, exact] = page.split('<summary>Exact command');
+  assert.doesNotMatch(summary, /:\d\d\.\d+ UTC/); assert.ok(exact.includes(until));
+  assert.equal((await browser.go('/review/approve', { method: 'POST', form: approveForms(page)[0] })).headers.get('location'), '/review?done=1');
+  assert.match((await browser.go('/review/library')).body, /Valid until<\/dt><dd>2099-01-05 16:34:38 UTC</);
+  await proposeFact(db, writer, put('times-2', t.preference, 1, { observed_at: from, valid_from: '2020-03-10T16:34:38.795Z', expires_at: later }));
+  const update = (await browser.go('/review')).body;
+  assert.ok(update.includes('2099-01-05 16:34:38.900 UTC<span class="meta-old">Was 2099-01-05 16:34:38.795 UTC'));
+  assert.ok(update.includes('2020-03-10 16:34:38 UTC<span class="meta-old">Was 2020-03-09 16:34:38 UTC'));
+});
+
+test('an OAuth client is named by its host only when the stored ID proves it; the full ID stays in the details', async () => {
+  const id = '11111111-2222-4333-8444-555555555555', browser = await signedIn();
+  const propose = (subject, n) => proposeFact(db, { ...writer, subject }, put(`proposer-${n}`, t.preference, 0, { fact_id: `proposer.${n}` }));
+  const cases = [
+    [`oauth:claude.ai:${id}`, 'claude.ai'],
+    [`oauth:Ab3_random-client:${id}`, null],
+    // 40 characters may be the start of a longer host, so it is not presented as the host.
+    [`oauth:${'a'.repeat(30)}.claude.ai:${id}`, null],
+    ['oauth:claude.ai:not-a-connection', null],
+    ['connection:claude.ai', null]
+  ];
+  for (const [n, [creator, name]] of cases.entries()) {
+    const p = await propose(creator, n), html = (await browser.go('/review?item=' + p.proposal_id)).body;
+    assert.ok(html.includes(`Proposed by</dt><dd>${name ?? creator}</dd>`), creator);
+    assert.ok(html.includes(`Full proposer ID</p><pre>${creator}</pre></details>`), creator);
+  }
+});

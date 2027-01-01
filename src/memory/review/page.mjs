@@ -137,7 +137,8 @@ details p,.back{margin-block:14px}
 export const STYLE_HASH = 'sha256-5pmEsRz/uMbL9RRgrS4lHqTRmfadQ/HzJpF/1fW/MQ8=';
 
 const time = ms => new Date(ms).toISOString();
-const display = iso => iso ? iso.replace('T', ' ').replace(/(:\d\d)\.000Z$/, '$1 UTC').replace(/Z$/, ' UTC') : 'No expiry';
+const exactTime = iso => iso ? iso.replace('T', ' ').replace(/Z$/, ' UTC') : 'No expiry';
+const display = iso => exactTime(iso).replace(/(:\d\d)\.\d+ UTC$/, '$1 UTC');
 const hidden = values => Object.entries(values).map(([name, value]) => `<input type="hidden" name="${esc(name)}" value="${esc(value)}">`).join('');
 
 const paths = {
@@ -191,6 +192,13 @@ function workspace(area, count, list, reader, csrf, result, notice = '') {
 const box = (title, escapedText, kind = '') => `<section class="box ${kind}"><h3 class="tag">${title}</h3><p class="copy">${escapedText}</p></section>`;
 const field = (label, value) => `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`;
 
+// clientLabel in auth/registry.mjs stores the host of an https client ID, cut at 40 characters.
+// Shorten only to a host that cannot have been cut. Random client IDs contain no dot and stay whole.
+function proposer(creator) {
+  const host = /^oauth:([a-z0-9-]+(?:\.[a-z0-9-]+)+):[0-9a-f-]{36}$/.exec(creator)?.[1];
+  return host && host.length < 40 ? host : creator;
+}
+
 const operation = row => row.operation === 'delete' ? 'Delete' : row.expected_version ? 'Update' : 'New';
 const label = kind => `<span class="label${kind === 'Delete' ? ' danger' : ''}">${icon(kind)}${kind}</span>`;
 const approvablePut = row => row.status === 'pending' && row.operation === 'put' && !row.blocked;
@@ -198,9 +206,12 @@ const approvablePut = row => row.status === 'pending' && row.operation === 'put'
 function metadata(command, head) {
   return [['source', 'Source'], ['valid_from', 'Valid from'], ['expires_at', 'Valid until'], ['observed_at', 'Observed']]
     .map(([key, title]) => {
-      const format = value => key === 'source' ? value : display(value);
+      const changed = head && head[key] !== command[key];
+      // A change smaller than a second must not render as two equal times.
+      const show = changed && display(head[key]) === display(command[key]) ? exactTime : display;
+      const format = value => key === 'source' ? value : show(value);
       const value = format(command[key]);
-      if (!head || head[key] === command[key]) return field(title, value);
+      if (!changed) return field(title, value);
       return `<div><dt>${title}</dt><dd class="changed">${esc(value)}<span class="meta-old">Was ${esc(format(head[key]))}</span></dd></div>`;
     }).join('');
 }
@@ -263,10 +274,10 @@ ${conflicts.length ? `<section class="warn"><h3>Explicit conflict if approved</h
     `<li>${esc(c.type)} ${esc(c.direction)} ${esc(c.target_id)} (v${esc(c.target_version ?? '?')})</li>`).join('')}</ul></section>` : ''}
 ${comparison(command, head, row.head_version, batch)}
 <dl>${deletion ? (head ? metadata(head) : '') : metadata(command, head)}
-${field('Proposed by', row.creator)}${field('Review by', display(time(row.expires_at_ms)))}</dl>
+${field('Proposed by', proposer(row.creator))}${field('Review by', display(time(row.expires_at_ms)))}</dl>
 ${deletion ? (head ? evidence(head) : '') : evidence(command, head)}
-<details><summary>Exact command and digest${batch ? `<span class="sr"> · ${esc(row.fact_id)} · ${esc(row.id)}</span>` : ''}</summary>
-<pre>${esc(JSON.stringify(command, null, 2))}</pre><p>SHA-256 of the command bound to the owner</p><pre>${esc(row.digest)}</pre></details>
+<details><summary>Exact command, digest and proposer ID${batch ? `<span class="sr"> · ${esc(row.fact_id)} · ${esc(row.id)}</span>` : ''}</summary>
+<pre>${esc(JSON.stringify(command, null, 2))}</pre><p>SHA-256 of the command bound to the owner</p><pre>${esc(row.digest)}</pre><p>Full proposer ID</p><pre>${esc(row.creator)}</pre></details>
 ${batch ? '' : decision(row, csrf)}</article>`;
 }
 
