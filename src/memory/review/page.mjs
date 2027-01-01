@@ -137,7 +137,8 @@ details p,.back{margin-block:14px}
 export const STYLE_HASH = 'sha256-5pmEsRz/uMbL9RRgrS4lHqTRmfadQ/HzJpF/1fW/MQ8=';
 
 const time = ms => new Date(ms).toISOString();
-const display = iso => iso ? iso.replace('T', ' ').replace(/(:\d\d)\.000Z$/, '$1 UTC').replace(/Z$/, ' UTC') : 'No expiry';
+const exactTime = iso => iso ? iso.replace('T', ' ').replace(/Z$/, ' UTC') : 'No expiry';
+const display = iso => exactTime(iso).replace(/(:\d\d)\.\d+ UTC$/, '$1 UTC');
 const hidden = values => Object.entries(values).map(([name, value]) => `<input type="hidden" name="${esc(name)}" value="${esc(value)}">`).join('');
 
 const paths = {
@@ -198,9 +199,12 @@ const approvablePut = row => row.status === 'pending' && row.operation === 'put'
 function metadata(command, head) {
   return [['source', 'Source'], ['valid_from', 'Valid from'], ['expires_at', 'Valid until'], ['observed_at', 'Observed']]
     .map(([key, title]) => {
-      const format = value => key === 'source' ? value : display(value);
+      const changed = head && head[key] !== command[key];
+      // A change smaller than a second must not render as two equal times.
+      const show = changed && display(head[key]) === display(command[key]) ? exactTime : display;
+      const format = value => key === 'source' ? value : show(value);
       const value = format(command[key]);
-      if (!head || head[key] === command[key]) return field(title, value);
+      if (!changed) return field(title, value);
       return `<div><dt>${title}</dt><dd class="changed">${esc(value)}<span class="meta-old">Was ${esc(format(head[key]))}</span></dd></div>`;
     }).join('');
 }
