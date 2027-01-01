@@ -98,6 +98,33 @@ review. Optional MCP client OAuth additionally uses the exact
 before enabling it. Existing GitHub permissions
 or account policy may affect the login and should be checked in the rehearsal.
 
+### Review proposals and stored memory
+
+Open `/review` to see the oldest pending proposal in **Inbox**. The queue
+shows up to 60 proposals, including a separate group for approvals that
+have not been saved. On small screens, use **Show list** to switch items.
+A proposal link (`/review?p=…`) opens just that proposal after sign-in.
+
+Check the text, changed fields and evidence before approving. **Exact
+command and digest** shows the complete operation. A version conflict
+blocks approval. An explicit contradiction or supersession warns that
+approval will mark facts as contested. Discarding removes proposal text.
+
+**Review batch** appears for a collection with at least two eligible new
+facts or updates in the queue. Read the full list before approving. Only
+the oldest proposal for a given fact can be saved in that batch. Check the
+reported counts and any **Approved but not saved** entries. An approval can
+remain unwritten if the collection is full or the current version changed.
+Approve logical deletions individually. These hide facts from agents and
+retain text in history.
+
+**Library** (`/review/library`) shows up to 400 stored facts grouped by
+collection, including expired, future and logically deleted facts. Export
+a collection as JSON to keep a copy. To erase text from all versions,
+open **Manage memory**, review the permanent deletion warning and confirm.
+The ID cannot be reused. Database recovery copies can retain text for up
+to seven days.
+
 ## 4. Choose client authentication
 
 For Claude, ChatGPT or OpenCode OAuth, follow [OAuth setup](oauth.md), then return
