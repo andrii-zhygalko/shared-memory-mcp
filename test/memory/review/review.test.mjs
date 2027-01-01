@@ -5,12 +5,12 @@ import { readFileSync } from 'node:fs';
 import { LocalD1 } from '../testkit.mjs';
 import { installReviewSchema } from '../../../src/memory/review/schema.mjs';
 import { compareWords } from '../../../src/memory/review/compare.mjs';
-import { STYLE, STYLE_HASH } from '../../../src/memory/review/page.mjs';
+import { libraryPage, STYLE, STYLE_HASH } from '../../../src/memory/review/page.mjs';
 import { createHash } from 'node:crypto';
 import { createReviewApp, DAILY_LOGINS, LOGIN_TTL_MS, SESSION_TTL_MS } from '../../../src/memory/review/app.mjs';
 import { reviewConfig, clientPrincipal, reviewerPrincipal } from '../../../src/memory/review/identity.mjs';
 import { challenge } from '../../../src/platform/github.mjs';
-import { proposeFact, approveProposal, commitProposal, getFact, listFacts, setCollectionCapacity, MemoryError } from '../../../src/memory/ledger.mjs';
+import { proposeFact, approveProposal, commitProposal, getFact, listFacts, approveAndWrite, setCollectionCapacity, MemoryError } from '../../../src/memory/ledger.mjs';
 import { searchFacts } from '../../../src/memory/indexer.mjs';
 
 const t = JSON.parse(readFileSync(new URL('../../../fixtures/memory-sharing/second-brain.json', import.meta.url))).texts;
@@ -283,8 +283,8 @@ test('the owner can reject a proposal from the page; its text disappears at once
 
 test('definitive purge takes two steps: the first only shows what will be destroyed', async () => {
   const browser = await signedIn(); await stored(browser);
-  const page = (await browser.go('/review')).body;
-  assert.match(page, /Stored memory \(1\)/); assert.match(page, /current v1; saved versions: 1/);
+  const page = (await browser.go('/review/library')).body;
+  assert.match(page, /1 stored fact/); assert.match(page, /v1 · <strong>Current<\/strong>[\s\S]*Saved versions<\/dt><dd>1/);
   const [form] = formsFor(page, '/review/purge');
   const confirm = await browser.go('/review/purge', { method: 'POST', form });
   assert.equal(confirm.status, 200); assert.ok(confirm.body.includes(t.preference)); assert.match(confirm.body, /This cannot be undone[\s\S]*7 days/);
@@ -298,7 +298,7 @@ test('definitive purge takes two steps: the first only shows what will be destro
   assert.equal((await browser.go('/review/purge/confirm', { method: 'POST', form: final })).status, 303);
   assert.ok(!allText().includes(t.preference)); assert.equal(count('memory_purges'), 1);
   await assert.rejects(getFact(db, reader, { collection: 'shared', id: 'preference' }), error('NOT_FOUND'));
-  assert.match((await browser.go('/review')).body, /Stored memory \(0\)/);
+  assert.match((await browser.go('/review/library')).body, /0 stored facts/);
   assert.equal((await browser.go('/review/purge', { method: 'POST', form })).status, 404);
 });
 
@@ -310,7 +310,7 @@ test('export downloads one collection, only within the owner session, and writes
   const data = JSON.parse(r.body);
   assert.equal(data.format, 'persistent-memory-export'); assert.equal(data.owner_id, 'github-12345'); assert.equal(data.facts[0].versions[0].payload.content, t.preference);
   assert.equal(allText(), before);
-  assert.match((await browser.go('/review')).body, /href="\/review\/export\?collection=shared"/);
+  assert.match((await browser.go('/review/library')).body, /href="\/review\/export\?collection=shared"/);
   assert.equal((await new Browser().go('/review/export?collection=shared')).status, 401);
   assert.equal((await browser.go('/review/export?collection=private')).status, 403);
   assert.equal((await browser.go('/review/export?collection=shared&collection=shared')).status, 400);
@@ -463,4 +463,60 @@ test('comparison trims common ends before the 400-token limit and preserves whit
   const hostile = compareWords('keep  <script>', 'keep\n<img>');
   assert.equal(hostile.before.at(-1).text, '  <script>');
   assert.equal(hostile.after.at(-1).text, '\n<img>');
+});
+
+async function seed(args) {
+  const grant = { ...writer, collections: [args.collection] };
+  const proposal = await proposeFact(db, grant, args);
+  const principal = { ...reviewerPrincipal(config, '12345'), collections: grant.collections };
+  const result = await approveAndWrite(db, principal, { collection: args.collection,
+    items: [{ proposal_id: proposal.proposal_id, expected_digest: proposal.digest }] });
+  assert.equal(result.written.length, 1);
+}
+
+test('Library evaluates exact validity boundaries, gives deletion priority and keeps historical text labelled', async () => {
+  const browser = await signedIn();
+  const iso = offset => new Date(now + offset).toISOString();
+  for (const [id, extra] of [['start', { valid_from: iso(0) }], ['end', { expires_at: iso(0) }],
+    ['future', { valid_from: iso(1) }], ['hidden', { expires_at: iso(-1) }]]) {
+    await seed(put(id, t.preference, 0, { fact_id: id, ...extra }));
+  }
+  await seed({ collection: 'shared', fact_id: 'hidden', request_id: 'hide', operation: 'delete', expected_version: 1 });
+  for (const [id, status] of Object.entries({ start: 'Current', end: 'Expired', future: 'Not valid yet', hidden: 'Deleted' })) {
+    const selector = db.raw.prepare('SELECT rowid FROM memory_facts WHERE id=?').get(id).rowid;
+    const html = (await browser.go('/review/library?fact=' + selector)).body;
+    assert.ok(html.includes(`aria-current="page"><span class="id">${id}</span><span class="row">${status}`) ||
+      html.includes(`aria-current="page">\n<span class="id">${id}</span><span class="row">${status}`));
+    assert.ok(html.includes(`<strong>${status}</strong>`));
+    if (id === 'hidden') assert.match(html, /Last saved version · kept in history/);
+  }
+});
+
+test('Library selectors only choose authorized facts and exports include empty collections', async () => {
+  app = createReviewApp({ ...settings, DB: db, MEMORY_REVIEW_COLLECTIONS: 'shared,team,empty' }, { githubFetcher: gh.fetch, clock: () => now });
+  const browser = await signedIn();
+  for (const collection of ['shared', 'team', 'private']) {
+    await seed(put('same', `only-${collection}`, 0, { collection }));
+  }
+  const selector = collection => db.raw.prepare('SELECT rowid FROM memory_facts WHERE collection_id=?').get(collection).rowid;
+  const before = allText();
+  for (const key of [selector('team'), selector('private'), 'bad', '999', '1&fact=2']) {
+    const html = (await browser.go('/review/library?fact=' + key)).body;
+    const expected = key === selector('team') ? 'team' : 'shared';
+    assert.ok(html.includes('only-' + expected));
+    assert.doesNotMatch(html, /only-private|href="[^"]*preference/);
+    assert.match(html, /export\?collection=empty/);
+    assert.equal(formsFor(html, '/review/purge')[0].collection, expected);
+  }
+  assert.equal(allText(), before);
+});
+
+test('Library labels its 400-row window without showing the sentinel', () => {
+  const facts = Array.from({ length: 401 }, (_, i) => ({ id: 'memory-' + i, collection_id: 'shared',
+    selector: i + 1, version: 1, versions: 1, last_put: JSON.stringify(put()) }));
+  const render = () => libraryPage({ facts, collections: ['shared'], csrf: 'sample', now });
+  assert.match(render(), /400 stored facts shown/);
+  assert.doesNotMatch(render(), /memory-400/);
+  facts.pop();
+  assert.doesNotMatch(render(), /More exist/);
 });

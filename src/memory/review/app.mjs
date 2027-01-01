@@ -10,7 +10,7 @@ import { authorize, approveAndWrite, cleanupExpiredProposals, hash, identifier, 
 import { purgeFact, discardProposal, exportCollection } from '../retention.mjs';
 import { findProposalConflicts, loadCurrentRowsForCollections } from '../trust.mjs';
 import { reviewConfig, reviewerPrincipal } from './identity.mjs';
-import { loginPage, signedInPage, messagePage, reviewPage, purgePage, STYLE_HASH } from './page.mjs';
+import { loginPage, signedInPage, messagePage, reviewPage, libraryPage, purgePage, STYLE_HASH } from './page.mjs';
 import { REVIEW_SESSION_TTL_MS, withinLifetime } from '../../platform/credentials.mjs';
 
 // Review authority expires after 12 hours, including sessions issued by an older release.
@@ -274,7 +274,7 @@ export function createReviewApp(env, { githubFetcher = fetch, clock = Date.now }
       }
       if (values.confirm !== 'permanent') return message(400, 'Missing confirmation', 'No change recorded.');
       await purgeFact(db, session.principal, { collection: values.collection, fact_id: values.fact_id }, now);
-      return redirect('/review?purged=1');
+      return redirect('/review/library?purged=1');
     } catch (error) { return failed(error, { NOT_FOUND: [404, 'Fact not found', 'No fact to delete with this ID.'] }); }
   }
 
@@ -295,7 +295,7 @@ export function createReviewApp(env, { githubFetcher = fetch, clock = Date.now }
   /** Stored facts, including logically deleted ones whose text is still in history; purged ones are gone. */
   async function storedFacts(principal) {
     const marks = principal.collections.map(() => '?').join(',');
-    return (await db.prepare(`SELECT f.collection_id, f.id, f.version, f.deleted,
+    return (await db.prepare(`SELECT f.rowid AS selector, f.collection_id, f.id, f.version, f.deleted,
       (SELECT v.payload_json FROM memory_versions v WHERE v.owner_id=f.owner_id AND v.collection_id=f.collection_id AND v.fact_id=f.id AND v.operation='put' ORDER BY v.version DESC LIMIT 1) AS last_put,
       (SELECT COUNT(*) FROM memory_versions v WHERE v.owner_id=f.owner_id AND v.collection_id=f.collection_id AND v.fact_id=f.id) AS versions
       FROM memory_facts f WHERE f.owner_id=? AND f.collection_id IN (${marks})
@@ -317,16 +317,22 @@ export function createReviewApp(env, { githubFetcher = fetch, clock = Date.now }
     if (request.method !== 'GET') return message(405, 'Method not allowed', 'Use GET.');
     const session = await currentSession(request, now);
     // GET never writes: login state is created only by the POST that follows.
-    const url = new URL(request.url), focus = UUID.test(url.searchParams.get('p') ?? '') ? url.searchParams.get('p') : null;
+    const url = new URL(request.url), params = url.searchParams;
+    const one = key => params.getAll(key).length === 1 ? params.get(key) : null;
+    const focus = url.pathname === '/review' && UUID.test(one('p') ?? '') ? one('p') : null;
     if (!session) return page(loginPage(focus), 200, { csp: LOGIN_CSP });
     const result = feedback(url.searchParams);
+    if (url.pathname === '/review/library') {
+      return page(libraryPage({ facts: await storedFacts(session.principal), collections: config.collections,
+        csrf: session.csrf, selector: one('fact'), now, result }));
+    }
     if (focus) {
       const rows = await proposals(session.principal, now, focus);
       const saved = !rows.length && await db.prepare("SELECT 1 FROM memory_proposals WHERE id=? AND owner_id=? AND status='consumed'").bind(focus, config.userId).first();
       return page(reviewPage({ rows, more: false, csrf: session.csrf, collections: config.collections, facts: [], batchLimit: MAX_BATCH_APPROVALS, focus: { saved: Boolean(saved) } }));
     }
-    const rows = await proposals(session.principal, now), facts = await storedFacts(session.principal);
-    return page(reviewPage({ rows: rows.slice(0, PAGE_SIZE), more: rows.length > PAGE_SIZE, csrf: session.csrf, collections: config.collections, facts, batchLimit: MAX_BATCH_APPROVALS, result }));
+    const rows = await proposals(session.principal, now);
+    return page(reviewPage({ rows: rows.slice(0, PAGE_SIZE), more: rows.length > PAGE_SIZE, csrf: session.csrf, collections: config.collections, batchLimit: MAX_BATCH_APPROVALS, result }));
   }
 
   return {
@@ -338,6 +344,7 @@ export function createReviewApp(env, { githubFetcher = fetch, clock = Date.now }
       if (request.url.length > 4096) return message(414, 'Request too long', 'Invalid request.');
       try {
         switch (url.pathname) {
+          case '/review/library':
           case '/review': return await show(request, now);
           case '/review/login': return await startLogin(request, now);
           case '/review/github/callback': return await finishLogin(request, url, now);
